@@ -26,6 +26,7 @@ import json
 from typing import Any
 
 from app.config import get_settings
+from app.core.outbound import permitted, require
 from app.events import EventType
 from app.logging_setup import get_logger
 
@@ -52,6 +53,8 @@ def deepagents_ready(settings: Any = None) -> tuple[bool, str]:
     settings = settings or get_settings()
     if not settings.deepagents_enabled:
         return False, "DEEPAGENTS_ENABLED is off"
+    if not permitted(settings, "reasoning") or not permitted(settings, "research"):
+        return False, "Allow reasoning and research in Provider privacy"
     if not settings.has_nebius:
         return False, "NEBIUS_API_KEY is not set"
     if not settings.has_tavily:
@@ -74,10 +77,20 @@ def build_deep_agent(services: Any) -> Any | None:
     if not ok:
         return None
 
+    import httpx
     from deepagents import create_deep_agent
     from langchain_openai import ChatOpenAI
 
+    def check(request: httpx.Request) -> None:
+        require(settings, "research")
+        require(settings, "reasoning", json.loads(request.content))
+
+    async def check_async(request: httpx.Request) -> None:
+        check(request)
+
     model = ChatOpenAI(
+        http_client=httpx.Client(event_hooks={"request": [check]}),
+        http_async_client=httpx.AsyncClient(event_hooks={"request": [check_async]}),
         model=settings.nemotron_super_model,
         api_key=settings.nebius_api_key,
         base_url=settings.nebius_base_url,

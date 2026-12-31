@@ -11,6 +11,7 @@ from app.config import Settings
 def _client(settings: Settings, statuses: list[int]) -> tuple[NemotronClient, list[int]]:
     """A client whose /models probe answers with each status in turn; records every probe."""
     object.__setattr__(settings, "nebius_api_key", "test-key")
+    settings.remote_processing = frozenset({"reasoning"})
     client = NemotronClient(settings)
     calls: list[int] = []
 
@@ -58,6 +59,7 @@ async def test_failed_probe_is_retried_after_the_retry_window(settings: Settings
 
 async def test_auth_failure_on_a_live_call_invalidates_a_cached_success(settings: Settings) -> None:
     object.__setattr__(settings, "nebius_api_key", "test-key")
+    settings.remote_processing = frozenset({"reasoning"})
     reasoner = Reasoner(settings)
     reasoner.client._reachable = True
 

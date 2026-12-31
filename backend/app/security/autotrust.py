@@ -33,6 +33,7 @@ from typing import Any
 import httpx
 
 from app.config import Settings, get_settings
+from app.core.outbound import permitted
 from app.logging_setup import get_logger
 
 logger = get_logger(__name__)
@@ -116,7 +117,7 @@ class AutoTrustClient:
 
     @property
     def available(self) -> bool:
-        return bool(self.key)
+        return bool(self.key) and permitted(self.settings, "review")
 
     # ------------------------------------------------------------------ transport
 
@@ -150,6 +151,13 @@ class AutoTrustClient:
         timeout: float | None = None,
     ) -> DecideResult:
         """Ask one question. Raises :class:`AutoTrustError` with the upstream reason on failure."""
+        # The static prompt asks whether a credential is visible. Classify the user's state,
+        # not that built-in instruction; screenshots still require a separate image grant.
+        from app.security.jev import SCREEN_QUESTION
+
+        content = [state, options, question if question != SCREEN_QUESTION else ""]
+        if not permitted(self.settings, "review", content):
+            raise AutoTrustError("Blocked by provider privacy", reason="PRIVACY")
         if not self.available:
             raise AutoTrustError("no Novita API key configured", reason="MISSING_API_KEY")
         body: dict[str, Any] = {

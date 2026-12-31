@@ -39,6 +39,7 @@ def _settings(**overrides: Any):
     # Init kwargs beat the environment, so a developer's own .env cannot change what these assert.
     base = {
         "novita_api_key": "sk-test",
+        "remote_processing": {"review", "images"},
         "jev_screen_check": True,
         "jev_enabled": True,
         "novita_base_url": "https://api.novita.ai",

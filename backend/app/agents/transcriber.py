@@ -44,6 +44,7 @@ import httpx
 
 from app.agents.sandbox import _safe_env
 from app.config import get_settings
+from app.core.outbound import permitted
 from app.logging_setup import get_logger
 
 logger = get_logger(__name__)
@@ -159,7 +160,7 @@ class Transcriber:
         """The selected provider, with ``auto`` preferring Sarvam when its key is available."""
         selected = (getattr(self.settings, "transcriber_provider", "auto") or "auto").strip().lower()
         if selected == "auto":
-            return "sarvam" if getattr(self.settings, "sarvam_api_key", "").strip() else "local"
+            return "sarvam" if getattr(self.settings, "sarvam_api_key", "").strip() and permitted(self.settings, "speech") else "local"
         return selected
 
     def _attempts(self) -> list[tuple[str, str]]:
@@ -216,7 +217,9 @@ class Transcriber:
             info["note"] = self._note
         if settings.transcriber_enabled:
             if self.provider == "sarvam":
-                if settings.sarvam_api_key.strip():
+                if not permitted(settings, "speech"):
+                    info.update(state="declined", detail="Speech is disabled in Provider privacy")
+                elif settings.sarvam_api_key.strip():
                     info["state"] = "live"
                     info["detail"] = "Sarvam Saaras speech-to-text ready"
                 else:
@@ -241,7 +244,7 @@ class Transcriber:
         if not self.settings.transcriber_enabled:
             return "not_configured"
         if self.provider == "sarvam":
-            return "ok" if self.settings.sarvam_api_key.strip() else "not_configured"
+            return "ok" if self.settings.sarvam_api_key.strip() and permitted(self.settings, "speech") else "not_configured"
         if not self.package_available:
             return "not_configured"
         return "degraded" if self._failed else "ok"
@@ -454,6 +457,8 @@ class Transcriber:
         self, audio: Path, *, language: str | None, started: float
     ) -> dict[str, Any]:
         """Use Sarvam Saaras for ASR without loading Whisper or sending the key to the UI."""
+        if not permitted(self.settings, "speech"):
+            return {"ok": False, "text": "", "error": "Speech is disabled in Provider privacy"}
         key = self.settings.sarvam_api_key.strip()
         if not key:
             return {
@@ -476,6 +481,8 @@ class Transcriber:
             }
             if language_code and language_code.lower() not in {"auto", "unknown"}:
                 fields["language_code"] = language_code
+            if not permitted(self.settings, "speech"):
+                return {"ok": False, "text": "", "error": "Speech is disabled in Provider privacy"}
             async with httpx.AsyncClient(
                 base_url=self.settings.sarvam_stt_base_url.rstrip("/"),
                 headers={"api-subscription-key": key},

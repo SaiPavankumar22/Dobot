@@ -493,6 +493,7 @@ def pipeline_client(tmp_path, monkeypatch):
         sarvam_api_key="",
         voice_llm_base_url="https://voice-llm.test/v1",
         voice_llm_api_key="voice-key",
+        remote_processing={"speech"},
     )
     with TestClient(create_app(settings)) as client:
         yield client, settings

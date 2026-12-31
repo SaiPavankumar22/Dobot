@@ -82,6 +82,8 @@ def test_novita_key_persists_and_reaches_the_judgement_layer(client) -> None:
     # The live process picked it up: the JEV engine's client sees the key immediately.
     services = test_client.app.state.services
     assert services.settings.novita_api_key == "sk-novita-123"
+    assert services.decision.jev.client.available is False
+    assert test_client.patch("/settings", json={"remote_processing": ["review"]}).status_code == 200
     assert services.decision.jev.client.available is True
 
 

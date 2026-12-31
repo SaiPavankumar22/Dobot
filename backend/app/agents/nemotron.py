@@ -16,6 +16,7 @@ import httpx
 
 from app.config import Settings, get_settings
 from app.core.cost import record_usage
+from app.core.outbound import ProcessingDenied, loopback, permitted, require
 from app.logging_setup import get_logger
 from app.schemas import ModelTier
 
@@ -70,8 +71,8 @@ class NemotronClient:
     def available(self) -> bool:
         provider = self.settings.reasoning_provider.lower()
         if provider in {"local", "hybrid"}:
-            return bool(self.settings.local_model.strip())
-        return self.settings.has_nebius
+            return bool(self.settings.local_model.strip()) and loopback(self.settings.local_model_base_url)
+        return self.settings.has_nebius and permitted(self.settings, "reasoning")
 
     @property
     def key_rejected(self) -> bool:
@@ -88,6 +89,7 @@ class NemotronClient:
             self._client = httpx.AsyncClient(
                 base_url=base_url.rstrip("/"),
                 headers=headers,
+                trust_env=not local,
                 timeout=httpx.Timeout(180.0, connect=15.0),
             )
         return self._client
@@ -133,10 +135,17 @@ class NemotronClient:
         # (no scoped identity) resolves to exactly the process value — no behaviour change.
         from app.core.tenancy import override_key
 
-        auth_key = override_key("nebius_api_key", self.settings.nebius_api_key)
+        headers = {}
+        if self.settings.reasoning_provider.lower() in {"local", "hybrid"}:
+            if not self.available:
+                raise ProcessingDenied("Configure a local model on a loopback address.")
+        else:
+            require(self.settings, "reasoning", messages)
+            auth_key = override_key("nebius_api_key", self.settings.nebius_api_key)
+            headers["Authorization"] = f"Bearer {auth_key}"
         response = await self._http().post(
             "/chat/completions", json=payload,
-            headers={"Authorization": f"Bearer {auth_key}"},
+            headers=headers,
         )
         response.raise_for_status()
         data = response.json()

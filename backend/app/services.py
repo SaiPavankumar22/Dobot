@@ -25,6 +25,7 @@ from app.core.decision_engine import EXECUTION_MODES, DecisionEngine
 from app.core.identity import IdentityLayer, build_identity
 from app.core.killswitch import KillSwitch, get_kill_switch
 from app.core.orchestrator import Orchestrator
+from app.core.outbound import permitted, restore, summary
 from app.core.planner import Planner
 from app.core.process_supervisor import ProcessSupervisor
 from app.core.router import ModelRouter
@@ -159,7 +160,7 @@ class Services:
         tavily = "connected" if getattr(self.tavily, "available", False) else "not_configured"
         # A saved key is not a working key, but the decide endpoint bills per call — the Doctor
         # does the live probe; here the UI only needs configured-vs-not.
-        autotrust = "connected" if self.settings.has_novita else "not_configured"
+        autotrust = "connected" if self.settings.has_novita and permitted(self.settings, "review") else "not_configured"
         runtime_info = await self.runtime.info()
         sandbox = await self.sandbox.status()
         return {
@@ -169,7 +170,7 @@ class Services:
             "autotrust": autotrust,
             "memory_store": getattr(self.store, "name", "unknown"),
             "vectors": getattr(self.memory.vectors, "name", "unknown"),
-            "embedder": getattr(self.memory.embedder, "name", "unknown"),
+            "embedder": getattr(self.memory.embedder, "name", "unknown") if permitted(self.settings, "memory") else "local-hash",
             "agent_runtime": f"{runtime_info.name}:{'available' if runtime_info.available else 'unavailable'}",
             "sandbox": f"{sandbox.provider}:{sandbox.isolation}",
             "shadow_mode": "on" if self.settings.shadow_mode else "off",
@@ -206,7 +207,7 @@ class Services:
             "backend_location": location,
             "browser": browser,
             "hermes": {
-                "available": bool(runtime_info.available),
+                "available": bool(runtime_info.available and "computer_use" in runtime_info.toolsets),
                 "mode": runtime_info.mode,
                 "name": runtime_info.name,
                 "detail": runtime_info.detail,
@@ -275,9 +276,10 @@ class Services:
             "screen_capture": self.settings.screen_capture,
             "continuous_monitoring": False,
             "data_policy": {
-                "remote_sensitive_data": "blocked",
-                "remote_secret_data": "blocked",
-                "local_only_supported": True,
+                "remote_sensitive_data": "text heuristics",
+                "remote_secret_data": "text heuristics",
+                "local_only_supported": False,
+                "provider_privacy": summary(self.settings),
             },
             "shadow_mode": self.settings.shadow_mode,
             "require_write_approval": self.settings.require_write_approval,
@@ -292,7 +294,7 @@ class Services:
             "jev": {
                 "enabled": self.settings.jev_enabled,
                 "mode": self.settings.jev_mode,
-                "judge": self.settings.jev_model if self.settings.has_novita else "none",
+                "judge": self.settings.jev_model if self.settings.has_novita and permitted(self.settings, "review") else "none",
                 "screen_check": self.settings.jev_screen_check,
             },
             "kill_switch_hotkey": self.settings.kill_switch_hotkey,
@@ -433,8 +435,17 @@ class Services:
                 TaskStatus.IN_PROGRESS.value,
                 TaskStatus.VERIFYING.value,
                 TaskStatus.RETRYING.value,
+                TaskStatus.PAUSED.value,
+                TaskStatus.QUEUED.value,
             }:
                 continue
+            # A crash between dispatch and acknowledgement is not proof of failure.
+            # Do not replay the operation, or retain a stale positive receipt.
+            for attempt in doc.get("attempts") or []:
+                if attempt.get("outcome") == "dispatching":
+                    attempt["outcome"] = "unknown"
+            if doc.get("receipt"):
+                doc["receipt"]["status"] = "unknown"
             doc["status"] = TaskStatus.RECOVERY_REQUIRED.value
             doc["error"] = "backend restarted before this task finished; review before retrying"
             await self.store.insert("tasks", doc)
@@ -474,6 +485,7 @@ async def build_services(settings: Settings | None = None, *, bus: EventBus | No
     from app.security.local_secrets import hydrate
 
     hydrate(settings)
+    restore(settings)
     bus = bus or get_event_bus()
 
     store = await build_record_store(settings)
@@ -490,7 +502,7 @@ async def build_services(settings: Settings | None = None, *, bus: EventBus | No
 
         store = UserScopedStore(store)
         user_manager = UserManager(store)
-    memory = build_memory_manager(store, bus)
+    memory = build_memory_manager(store, bus, settings=settings)
     skills = SkillsLibrary(
         directory=settings.skills_dir,
         user_directory=settings.state_dir / "user_skills",

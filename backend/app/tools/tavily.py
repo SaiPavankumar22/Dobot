@@ -12,6 +12,7 @@ from typing import Any
 import httpx
 
 from app.config import Settings, get_settings
+from app.core.outbound import permitted, require
 from app.events import EventType
 from app.logging_setup import get_logger
 from app.schemas import (
@@ -35,7 +36,7 @@ class TavilyClient:
 
     @property
     def available(self) -> bool:
-        return self.settings.has_tavily
+        return self.settings.has_tavily and permitted(self.settings, "research")
 
     def _http(self) -> httpx.AsyncClient:
         if self._client is None:
@@ -64,6 +65,7 @@ class TavilyClient:
         depth: str = "basic",
         include_answer: bool = False,
     ) -> dict[str, Any]:
+        require(self.settings, "research", query)
         response = await self._http().post(
             "/search",
             json={
@@ -79,6 +81,7 @@ class TavilyClient:
         return response.json()
 
     async def extract(self, urls: list[str]) -> dict[str, Any]:
+        require(self.settings, "research", urls)
         response = await self._http().post(
             "/extract", json={"urls": urls}, headers=self._auth_headers()
         )

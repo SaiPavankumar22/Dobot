@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { ProviderPrivacy, type PrivacyPolicy } from "../components/ProviderPrivacy";
 import { Switch } from "../components/Switch";
 import { ThemeStudio } from "../components/ThemeStudio";
 import {
@@ -139,6 +140,13 @@ export function Settings() {
         Credentials live only in the backend. This page never displays a key — but it can store one:
         see <strong>Your API keys</strong> below.
       </p>
+
+      {settings?.provider_privacy != null && (
+        <ProviderPrivacy keys={keys} policy={settings.provider_privacy as PrivacyPolicy} onSaved={(next) => {
+          setSettings((current) => ({ ...current, provider_privacy: next }));
+          void refreshProviders();
+        }} />
+      )}
 
       <h2>Backend</h2>
       <div className="row">
@@ -385,7 +393,7 @@ export function Settings() {
         </div>
       ))}
 
-      <h2>Your API keys</h2>
+      <h2 id="provider-keys" tabIndex={-1}>Your API keys</h2>
       <p className="subtle">
         Provider credentials are stored locally by the backend you are connected to (its{" "}
         <span className="mono">.env</span>), applied live without a restart, and never sent back to this
@@ -433,7 +441,7 @@ export function Settings() {
                     try {
                       await api.keySet(key.id, keyDrafts[key.id] ?? "");
                       setKeyDrafts((current) => ({ ...current, [key.id]: "" }));
-                      setKeyNote(`${copy?.label ?? key.id} saved and applied live.`);
+                      setKeyNote(`${copy?.label ?? key.id} saved. Provider privacy permissions still apply.`);
                       await load();
                     } catch (caught) {
                       setKeyNote(caught instanceof Error ? caught.message : String(caught));
@@ -559,10 +567,10 @@ export function Settings() {
               setSettings((current) => (current ? { ...current, transcriber_provider: provider } : current));
               setVoiceNote(
                 provider === "sarvam"
-                  ? "Sarvam Saaras will transcribe voice input. Add SARVAM_API_KEY if it is not set."
+                  ? "Sarvam requires a key and Speech permission in Provider privacy."
                   : provider === "local"
                     ? "Local Whisper will transcribe voice input on this computer."
-                    : "Voice input will use Sarvam when configured, otherwise local Whisper.",
+                    : "Voice input uses Sarvam when configured and permitted, otherwise local Whisper.",
               );
             } catch (caught) {
               setVoiceNote(caught instanceof Error ? caught.message : String(caught));

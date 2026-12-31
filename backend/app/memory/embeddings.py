@@ -14,6 +14,7 @@ from typing import Protocol
 import httpx
 
 from app.config import Settings, get_settings
+from app.core.outbound import permitted
 from app.logging_setup import get_logger
 
 logger = get_logger(__name__)
@@ -78,13 +79,15 @@ class NebiusEmbedder:
         self.dim = DEFAULT_DIM  # updated on first successful response
         self._client = httpx.AsyncClient(
             base_url=settings.nebius_base_url.rstrip("/"),
-            headers={"Authorization": f"Bearer {settings.nebius_api_key}"},
             timeout=httpx.Timeout(30.0),
         )
 
     async def embed(self, texts: list[str]) -> list[list[float]]:
+        if not self._settings.has_nebius or not permitted(self._settings, "memory", texts):
+            return await HashingEmbedder().embed(texts)
         response = await self._client.post(
             "/embeddings",
+            headers={"Authorization": f"Bearer {self._settings.nebius_api_key}"},
             json={"model": self._settings.embedding_model, "input": texts},
         )
         response.raise_for_status()

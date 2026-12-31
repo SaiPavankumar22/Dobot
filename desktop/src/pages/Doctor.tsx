@@ -7,6 +7,7 @@
 // out as `stale` rather than quietly shown as working.
 
 import { useCallback, useEffect, useState } from "react";
+import { PrivacySummary, type PrivacyPolicy } from "../components/ProviderPrivacy";
 import { api, ApiError } from "../services/api";
 import type { Capability, DoctorReport, UsageSummary } from "../types";
 
@@ -29,6 +30,7 @@ const STATE_CHIP: Record<Capability["state"], string> = {
 };
 
 export function Doctor() {
+  const [privacy, setPrivacy] = useState<PrivacyPolicy | null>(null);
   const [report, setReport] = useState<DoctorReport | null>(null);
   const [usage, setUsage] = useState<UsageSummary | null>(null);
   const [error, setError] = useState("");
@@ -39,7 +41,10 @@ export function Doctor() {
   const load = useCallback(async () => {
     setBusy(true);
     try {
-      const [nextReport, nextUsage] = await Promise.all([api.doctor(), api.usage()]);
+      const [nextReport, nextUsage, settings] = await Promise.all([
+        api.doctor(), api.usage(), api.settings().catch(() => null),
+      ]);
+      setPrivacy((settings?.provider_privacy as PrivacyPolicy | undefined) ?? null);
       setReport(nextReport);
       setUsage(nextUsage);
       setError("");
@@ -119,6 +124,13 @@ export function Doctor() {
           </>
         )}
       </section>
+
+      {privacy && (
+        <section className="card">
+          <PrivacySummary policy={privacy} />
+          <p className="subtle" style={{ marginBottom: 0 }}>Permissions are separate from connectivity. Change them in Settings → Provider privacy. Browsers and external tools have their own network access.</p>
+        </section>
+      )}
 
       {report && report.fixes.length > 0 && (
         <section className="card">

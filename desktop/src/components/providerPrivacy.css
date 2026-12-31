@@ -1,0 +1,34 @@
+.privacy-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.privacy-summary { display: grid; gap: 3px; }
+.privacy-summary strong { font-family: var(--font-display); }
+.privacy-panel p { max-width: 85ch; line-height: 1.5; }
+.privacy-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 255px), 1fr));
+  gap: 10px;
+}
+.privacy-option {
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  gap: 8px;
+  padding: 14px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow-wrap: anywhere;
+}
+.privacy-option[data-allowed="true"] {
+  border-color: var(--accent-dim);
+  background: var(--accent-wash);
+}
+.privacy-option .switch__label { font-weight: 700; color: var(--text); }
+.privacy-option .mono { font-size: 11px; color: var(--text-dim); }
+.privacy-option[data-allowed="true"] .mono { color: var(--accent); }
+.privacy-missing { color: var(--warn); font-size: 12px; justify-self: start; }
+#provider-keys { scroll-margin-top: 16px; }

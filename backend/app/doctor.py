@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+from app.core.outbound import permitted
 from app.logging_setup import get_logger
 
 logger = get_logger(__name__)
@@ -156,6 +157,15 @@ class Doctor:
     async def _reasoning(self) -> list[Capability]:
         settings = self.settings
         reasoner = self.s.reasoner
+        if settings.reasoning_provider in {"local", "hybrid"}:
+            ready = reasoner.available and await self._check(reasoner.health(), False)
+            return [Capability(id="reasoning", label="Local reasoning", state="live" if ready else "broken",
+                               detail="Local model responded." if ready else "Local model unavailable; using the limited planner.",
+                               fix="" if ready else "Set LOCAL_MODEL and start its server on a loopback address.", optional=False)]
+        if settings.has_nebius and not permitted(settings, "reasoning"):
+            return [Capability(id="reasoning", label="Cloud reasoning", state="declined",
+                               detail="Remote reasoning is off. The built-in planner supports simple local tasks.",
+                               fix="Configure a local model or allow Reasoning under Settings → Provider privacy.")]
         if not getattr(reasoner, "available", False):
             return [
                 Capability(
@@ -163,7 +173,7 @@ class Doctor:
                     label="Reasoning (Nemotron 3 Ultra via Nebius)",
                     state="not_configured",
                     detail="No API key, so every request degrades to the deterministic offline planner.",
-                    fix="Set NEBIUS_API_KEY in .env, then restart the backend.",
+                    fix="Configure a local model, or set NEBIUS_API_KEY and allow Reasoning in Provider privacy.",
                     env="NEBIUS_API_KEY",
                     optional=False,
                     meta={"model": settings.nemotron_model, "base_url": settings.nebius_base_url},
@@ -214,6 +224,10 @@ class Doctor:
         ]
 
     async def _research(self) -> list[Capability]:
+        if not permitted(self.settings, "research"):
+            return [Capability(id="research", label="Web research (Tavily)", state="declined",
+                               detail="Remote search and extraction are off.",
+                               fix="Allow Web research under Settings → Provider privacy.")]
         available = bool(getattr(self.s.tavily, "available", False))
         return [
             Capability(
@@ -234,6 +248,8 @@ class Doctor:
         embedder = getattr(self.s.memory, "embedder", None)
         name = getattr(embedder, "name", "unknown")
         dim = getattr(embedder, "dim", None)
+        if not permitted(self.settings, "memory"):
+            name = "local-hash"
         remote = name.startswith("nebius")
         return [
             Capability(
@@ -241,7 +257,7 @@ class Doctor:
                 label="Embeddings",
                 state="live",
                 detail=f"{name}{f' (dim {dim})' if dim else ''}.",
-                fix="" if remote else "Set NEBIUS_API_KEY to use hosted embeddings instead of the local hash embedder.",
+                fix="" if remote else "For hosted indexing, add a Nebius key, allow Memory indexing in Provider privacy and restart.",
                 env="" if remote else "NEBIUS_API_KEY",
                 meta={"embedder": name, "dim": dim},
             )
@@ -427,6 +443,8 @@ class Doctor:
         transcriber = get_transcriber().probe()
         endpoint = resolve_llm(self.settings)
         missing: list[str] = []
+        if not permitted(self.settings, "speech"):
+            missing.append("Speech is off in Settings → Provider privacy")
         if transcriber.get("state") != "live":
             missing.append(
                 f"{transcriber.get('provider', 'speech-to-text')}: "
@@ -757,6 +775,10 @@ class Doctor:
         client = getattr(self.s.decision.jev, "client", None)
         if client is None:
             return []
+        if not permitted(self.settings, "review"):
+            return [Capability(id="autotrust", label="Action review (Novita)", state="declined",
+                               detail="Remote judgement is off. Local policies still apply.",
+                               fix="Allow Action review under Settings → Provider privacy.")]
         health = await self._check(client.health(), {})
         if not health.get("configured"):
             return [

@@ -27,6 +27,7 @@ import numpy as np
 from app.agents.call.tts import SarvamTts, TtsError
 from app.agents.call.vad import SAMPLE_RATE, TurnDetector, VadDetector
 from app.config import Settings, get_settings
+from app.core.outbound import permitted
 from app.logging_setup import get_logger
 
 logger = get_logger(__name__)
@@ -302,6 +303,9 @@ class VoiceCallSession:
                 "VOICE_LLM_API_KEY to use NVIDIA's own endpoint.",
             )
             return
+        if not permitted(self.settings, "speech", self.history):
+            self.report_error("llm", "Call responses blocked by provider privacy or sensitive content.")
+            return
         messages = [{"role": "system", "content": CALL_SYSTEM}, *self.history]
         payload: dict[str, Any] = {
             "model": endpoint["model"],
@@ -407,7 +411,7 @@ class VoiceCallSession:
                 "voice": self.settings.sarvam_tts_voice.strip() or "default",
                 "rate": int(self.tts.rate),
             },
-            "llm": {"model": endpoint["model"], "configured": bool(endpoint["api_key"])},
+            "llm": {"model": endpoint["model"], "configured": bool(endpoint["api_key"]) and permitted(self.settings, "speech")},
         }
 
     def status_hints(self) -> list[str]:
@@ -421,7 +425,9 @@ class VoiceCallSession:
                 f"Speech-to-text is {probe.get('state', 'unavailable')}: "
                 f"{probe.get('detail', 'install the voice extra (uv sync --all-extras)')}."
             )
-        if not self.tts.available:
+        if not permitted(self.settings, "speech"):
+            hints.append("Speech is off in Settings → Provider privacy.")
+        elif not self.tts.available:
             hints.append("No SARVAM_API_KEY in .env — Dobot will answer in text only.")
         if not resolve_llm(self.settings)["api_key"]:
             hints.append("No LLM key — set NEBIUS_API_KEY (or VOICE_LLM_BASE_URL + VOICE_LLM_API_KEY).")

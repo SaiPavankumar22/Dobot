@@ -17,6 +17,7 @@ from typing import Any
 import httpx
 
 from app.config import Settings
+from app.core.outbound import permitted
 from app.logging_setup import get_logger
 from app.schemas import (
     CheckResult,
@@ -101,7 +102,7 @@ def sniff_image_mime(data: bytes) -> str:
 
 async def vision_transcribe(png: bytes, settings: Settings, question: str = "") -> tuple[str, str]:
     """Ask the configured vision model to read (or answer about) an image."""
-    if not settings.has_nebius or not settings.nemotron_vision_model:
+    if not settings.has_nebius or not settings.nemotron_vision_model or not permitted(settings, "images", question):
         return "", "unavailable"
     prompt = question.strip() or (
         "Transcribe all readable text in this screenshot, preserving structure. "

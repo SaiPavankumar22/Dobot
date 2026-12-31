@@ -15,6 +15,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from app.api.deps import ServicesDep
+from app.core.outbound import save, summary
 
 router = APIRouter(prefix="/settings", tags=["settings"])
 
@@ -78,6 +79,7 @@ async def get_settings(services: ServicesDep) -> dict:
     settings = services.settings
     return {
         "env": settings.dobot_env,
+        "provider_privacy": summary(settings),
         "startup": True,
         "always_on_top": True,
         "screen_capture": settings.screen_capture,
@@ -111,6 +113,23 @@ async def get_settings(services: ServicesDep) -> dict:
 @router.patch("")
 async def update_settings(payload: dict, services: ServicesDep) -> dict:
     applied: dict[str, object] = {}
+    if "remote_processing" in payload:
+        if services.settings.multi_user:
+            raise HTTPException(403, "Provider privacy is managed by this shared backend.")
+        allowed = payload["remote_processing"]
+        # A stale settings window must not silently re-enable grants revoked by another one.
+        if "expected_privacy" in payload and allowed and payload["expected_privacy"] != summary(services.settings):
+            raise HTTPException(409, "Provider permissions changed. Reopen Settings to review them.")
+        if (payload.keys() - {"remote_processing", "expected_privacy"} or not isinstance(allowed, list)
+                or not all(isinstance(item, str) for item in allowed)):
+            raise HTTPException(422, "Submit a list of provider categories separately.")
+        try:
+            save(services.settings, allowed)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except OSError as exc:
+            raise HTTPException(500, "Could not save provider privacy. No changes applied.") from exc
+        applied["remote_processing"] = sorted(services.settings.remote_processing)
     for key, value in payload.items():
         if key not in MUTABLE:
             continue
@@ -149,7 +168,7 @@ async def onboarding(services: ServicesDep) -> dict:
     }.get(
         status["nemotron"],
         "Set LOCAL_MODEL and REASONING_PROVIDER=local for an OpenAI-compatible local server, or paste "
-        "your Nebius key under Your API keys for cloud reasoning.",
+        "your Nebius key and allow Reasoning in Provider privacy.",
     )
     if provider in {"local", "hybrid"}:
         reasoning_detail = (
@@ -174,14 +193,14 @@ async def onboarding(services: ServicesDep) -> dict:
             "id": "research",
             "title": "Connect Tavily for web research",
             "done": status["tavily"] == "connected",
-            "detail": "Set TAVILY_API_KEY to enable source-aware research.",
+            "detail": "Add a Tavily key and allow Web research in Provider privacy.",
         },
         {
             "id": "judgement",
             "title": "Connect AutoTrust JEV for action judgement",
             "done": status.get("autotrust") == "connected",
             "detail": (
-                "Paste your Novita key under Your API keys (or set NOVITA_API_KEY in .env) — "
+                "Allow Action review in Provider privacy and add a Novita key. "
                 "JEV-27B-VL then judges every proposed action with calibrated probabilities, "
                 "including whether untrusted on-screen text is a prompt injection and whether a "
                 "credential is visible on screen."

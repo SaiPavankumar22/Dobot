@@ -21,6 +21,7 @@ from typing import Any
 import httpx
 
 from app.config import Settings, get_settings
+from app.core.outbound import permitted
 
 
 class TtsError(Exception):
@@ -98,7 +99,7 @@ class SarvamTts:
 
     @property
     def available(self) -> bool:
-        return bool(self.settings.sarvam_api_key.strip())
+        return bool(self.settings.sarvam_api_key.strip()) and permitted(self.settings, "speech")
 
     def _http(self) -> httpx.AsyncClient:
         if self._client is None:
@@ -135,6 +136,8 @@ class SarvamTts:
         sets it and the generator closes this request rather than finishing a sentence nobody
         will hear.
         """
+        if not permitted(self.settings, "speech", text):
+            raise TtsError("Speech blocked by provider privacy")
         parser = WavPcmStream(int(self.settings.sarvam_tts_sample_rate))
         async with self._http().stream(
             "POST", "/text-to-speech/stream", json=self.payload(text)

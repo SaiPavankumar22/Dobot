@@ -86,6 +86,7 @@ class Settings(BaseSettings):
     embedding_model: str = "Qwen/Qwen3-Embedding-8B"
     #: cloud = Nebius, local = an OpenAI-compatible local server, hybrid = local with cloud fallback.
     #: The local server is never started implicitly.
+    remote_processing: frozenset[str] = frozenset()  # Credentials alone never grant consent.
     reasoning_provider: str = "cloud"
     local_model_base_url: str = "http://127.0.0.1:11434/v1"
     local_model: str = ""
@@ -428,7 +429,7 @@ class Settings(BaseSettings):
     def protected_paths_resolved(self) -> list[Path]:
         """Locations the file guard never lets a tool touch (reads included)."""
         resolved: list[Path] = []
-        for raw in _split_csv(self.protected_paths):
+        for raw in self.protected_path_list:
             try:
                 resolved.append(Path(os.path.expanduser(raw)).resolve())
             except OSError:  # pragma: no cover - defensive
@@ -437,7 +438,8 @@ class Settings(BaseSettings):
 
     @property
     def protected_path_list(self) -> list[str]:
-        return _split_csv(self.protected_paths)
+        # File tools must not be able to opt themselves into external processing on restart.
+        return [*_split_csv(self.protected_paths), str(self.state_dir / "processing.json")]
 
     @property
     def skill_allowlist(self) -> list[str]:
