@@ -7,9 +7,10 @@ reads back the record it claims to have created.
 from __future__ import annotations
 
 import time
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from app.schemas import (
     AutomationKind,
@@ -377,8 +378,8 @@ class SkillRunTool(Tool):
 class MessageSendTool(Tool):
     name = "message_send"
     description = (
-        "Prepare and (when an outbound provider is configured) send a message or email on the user's "
-        "behalf. Always requires approval; without a provider Dobot produces a draft and does not send."
+        "Save a local, unsent draft only. Requires approval. Set draft_only=true for a draft request; "
+        "omit to if the draft has no recipient. No provider sends messages."
     )
     risk_floor = RiskLevel.HIGH
     parameters = {
@@ -387,25 +388,41 @@ class MessageSendTool(Tool):
             "to": {"type": "string"},
             "subject": {"type": "string"},
             "body": {"type": "string"},
+            "draft_only": {"type": "boolean", "default": False},
             "channel": {"type": "string", "enum": ["email", "chat"], "default": "email"},
         },
-        "required": ["to", "body"],
+        "required": ["body"],
     }
+
+    @staticmethod
+    def _draft(params: dict[str, Any]) -> tuple[str, str, bytes]:
+        recipient = params.get("to", "")
+        subject = params.get("subject", "")
+        body = params.get("body")
+        if not isinstance(body, str) or not body.strip():
+            raise ValueError("Draft requires a body")
+        for header in (recipient, subject):
+            if not isinstance(header, str) or any(not c.isprintable() for c in header):
+                raise ValueError("Draft headers must be plain single-line text")
+        if not recipient.strip() and params.get("draft_only") is not True:
+            raise ValueError("Recipient required unless explicitly drafting")
+        payload = f"To: {recipient}\nSubject: {subject}\n\n{body}\n".encode()
+        return recipient, subject, payload
 
     async def run(self, params: dict[str, Any], ctx: ToolContext) -> ExecutionResult:
         started = time.perf_counter()
         ctx.check_cancelled()
-        recipient = self.require(params, "to")
-        body = self.require(params, "body")
-        subject = str(params.get("subject", "")).strip()
         drafts = ctx.settings.state_dir / "drafts"
-        drafts.mkdir(parents=True, exist_ok=True)
-        stamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
-        path = drafts / f"draft_{stamp}.md"
-        path.write_text(
-            f"To: {recipient}\nSubject: {subject}\n\n{body}\n", encoding="utf-8"
-        )
-        # There is no outbound provider in the MVP: say so rather than claiming delivery.
+        path = drafts / f"draft_{uuid4().hex}.md"
+        try:
+            recipient, subject, payload = self._draft(params)
+            drafts.mkdir(parents=True, exist_ok=True)
+            if drafts.resolve() != ctx.settings.state_dir.resolve() / "drafts" or drafts.is_symlink():
+                raise ValueError("Invalid draft directory")
+            with path.open("xb") as stream:
+                stream.write(payload)
+        except (ValueError, OSError, RuntimeError) as exc:
+            return self.fail(self.name, f"Draft could not be saved: {exc}", started)
         return self.ok(
             self.name,
             {
@@ -413,7 +430,7 @@ class MessageSendTool(Tool):
                 "to": recipient,
                 "subject": subject,
                 "sent": False,
-                "notice": "No outbound messaging provider is configured; the message was saved as a draft.",
+                "notice": "Local draft only. No message was sent.",
             },
             started,
             side_effects=[str(path)],
@@ -422,25 +439,38 @@ class MessageSendTool(Tool):
     async def verify(
         self, params: dict[str, Any], result: ExecutionResult, ctx: ToolContext
     ) -> VerificationResult:
-        output = result.output or {}
+        output = result.output if isinstance(result.output, dict) else {}
         path = Path(str(output.get("draft_path", "")))
-        checks = [
-            CheckResult(name="draft_written", passed=path.exists(), detail=str(path)),
-            CheckResult(
-                name="actually_sent",
-                passed=bool(output.get("sent")),
-                detail="no provider configured",
-            ),
-        ]
+        drafts = ctx.settings.state_dir / "drafts"
+        matches = False
+        try:
+            recipient, subject, payload = self._draft(params)
+            if (
+                result.ok and result.side_effects == [str(path)]
+                and path.parent == drafts and not path.is_symlink() and path.is_file()
+                and path.resolve().parent == ctx.settings.state_dir.resolve() / "drafts"
+                and output.get("to") == recipient and output.get("subject") == subject
+                and output.get("sent") is False
+            ):
+                with path.open("rb") as stream:
+                    matches = stream.read(len(payload) + 1) == payload
+        except (OSError, ValueError, RuntimeError):
+            pass
+        checks = [CheckResult(name="draft_written", passed=matches, detail=str(path))]
+        draft_only = params.get("draft_only") is True
+        if not draft_only:
+            checks.append(CheckResult(name="actually_sent", passed=False, detail="No outbound provider"))
         return VerificationResult(
-            verified=path.exists() and bool(output.get("sent")),
+            verified=matches and draft_only,
             checks=checks,
-            skipped_reason="" if output.get("sent") else "message was drafted, not sent",
+            notes="Local draft only; no delivery.",
+            skipped_reason="" if draft_only or not matches else "message was drafted, not sent",
         )
 
     async def preview(self, params: dict[str, Any], ctx: ToolContext) -> list[str]:
         return [
-            f"Send to: {params.get('to')}",
+            "Save local draft only; nothing will be sent.",
+            f"To: {params.get('to') or '(unaddressed)'}",
             f"Subject: {params.get('subject', '(none)')}",
             "Body preview: " + str(params.get("body", ""))[:240].replace("\n", " "),
         ]

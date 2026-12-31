@@ -350,6 +350,7 @@ BUILTIN_POLICIES: list[Policy] = [
         reason="Target is a protected credential location; the file guard blocks reads as well as writes",
         tools=(
             "fs_read",
+            "document_read",
             "fs_list",
             "fs_write",
             "fs_move",
@@ -438,7 +439,7 @@ BUILTIN_POLICIES: list[Policy] = [
             "Target path is outside the allowed workspace roots — you can allow it once "
             "or always"
         ),
-        tools=("fs_write", "fs_delete", "fs_move", "fs_mkdir", "fs_read", "fs_list", "terminal_run"),
+        tools=("fs_write", "fs_delete", "fs_move", "fs_mkdir", "fs_read", "document_read", "fs_list", "terminal_run"),
         predicate=lambda action, ctx: bool(
             ctx.allowed_paths
             and any(

@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import re
 import time
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -106,7 +107,7 @@ class BrowserOpenTool(Tool):
             page = await session.fetch(url, ctx)
         except Exception as exc:  # noqa: BLE001
             return self.fail(self.name, f"could not open {url}: {exc}", started)
-        return self.ok(self.name, page, started)
+        return self.ok(self.name, {**page, "observed_at": datetime.now(UTC).isoformat()}, started)
 
     async def verify(
         self, params: dict[str, Any], result: ExecutionResult, ctx: ToolContext

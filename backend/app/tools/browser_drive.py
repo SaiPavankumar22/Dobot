@@ -32,6 +32,7 @@ import re
 import shutil
 import subprocess
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -904,6 +905,7 @@ def _state_output(state: dict[str, Any]) -> dict[str, Any]:
         or "textbox" in str(element.get("css", "")).lower()
     ]
     return {
+        "observed_at": datetime.now(UTC).isoformat(),
         "url": state.get("url", ""),
         "title": state.get("title", ""),
         "text": str(state.get("text", ""))[:2000],

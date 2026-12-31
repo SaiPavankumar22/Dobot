@@ -21,6 +21,7 @@ from app.tools.browser_drive import (
 )
 from app.tools.computer import COMPUTER_TOOLS
 from app.tools.deep_research import DeepResearchTool
+from app.tools.documents import DocumentReadTool
 from app.tools.filesystem import (
     FsDeleteTool,
     FsListTool,
@@ -40,6 +41,7 @@ from app.tools.productivity import (
     TaskCreateTool,
 )
 from app.tools.screen import ScreenAnalyzeTool, ScreenCaptureTool
+from app.tools.table_ops import TableOpsTool
 from app.tools.tavily import TavilyResearchTool, TavilySearchTool
 from app.tools.terminal import TerminalRunTool
 
@@ -102,6 +104,7 @@ def default_registry() -> ToolRegistry:
         TavilySearchTool(),
         TavilyResearchTool(),
         DeepResearchTool(),
+        DocumentReadTool(),
         FsListTool(),
         FsReadTool(),
         FsWriteTool(),
@@ -126,6 +129,7 @@ def default_registry() -> ToolRegistry:
         SkillViewTool(),
         SkillRunTool(),
         MessageSendTool(),
+        TableOpsTool(),
         *COMPUTER_TOOLS,
         *HERMES_TASK_TOOLS,
     ]

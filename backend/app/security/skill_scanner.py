@@ -88,6 +88,8 @@ KNOWN_TOOLS: frozenset[str] = frozenset(
         "research",
         "fs_list",
         "fs_read",
+        "document_read",
+        "table_ops",
         "fs_write",
         "fs_mkdir",
         "fs_move",

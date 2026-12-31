@@ -77,12 +77,25 @@ class Tool(ABC):
         """
         return []
 
+    def requires(self) -> list[str]:
+        if self.name.startswith(("computer_", "hermes_")):
+            return ["hermes"]
+        if self.name.startswith("fs_") or self.name == "document_read":
+            return ["local_files"]
+        if self.name in {"browser_snapshot", "browser_navigate", "browser_click", "browser_type"}:
+            return ["browser"]
+        return []
+
     def spec(self) -> dict[str, Any]:
         return {
             "name": self.name,
             "description": self.description,
             "risk_floor": self.risk_floor.value,
             "parameters": self.parameters,
+            # Static declarations, not readiness checks. Live availability comes from /capabilities.
+            "verification": "tool_specific" if type(self).verify is not Tool.verify else "return_code",
+            "undo": "new_unchanged_file" if self.name == "fs_write" else None,
+            "requires": self.requires(),
         }
 
     # ---------------------------------------------------------------- helpers

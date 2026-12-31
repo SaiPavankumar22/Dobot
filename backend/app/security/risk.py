@@ -19,6 +19,8 @@ TOOL_RISK_FLOORS: dict[str, RiskLevel] = {
     "research": RiskLevel.LOW,
     "fs_list": RiskLevel.LOW,
     "fs_read": RiskLevel.LOW,
+    "document_read": RiskLevel.LOW,
+    "table_ops": RiskLevel.LOW,
     "browser_open": RiskLevel.LOW,
     "browser_read": RiskLevel.LOW,
     "screen_capture": RiskLevel.LOW,
