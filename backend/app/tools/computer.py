@@ -8,11 +8,17 @@ could and could not be independently confirmed.
 
 from __future__ import annotations
 
+import asyncio
+import sys
 import time
 from typing import Any
 
 from app.schemas import CheckResult, ExecutionResult, RiskLevel, VerificationResult
 from app.tools.base import Tool, ToolContext
+from app.tools.foreground import stable_target
+
+# A foreground is shared by all tasks. Refuse rather than queue a stale gesture.
+_desktop = asyncio.Lock()
 
 
 class ComputerActionTool(Tool):
@@ -42,7 +48,16 @@ class ComputerActionTool(Tool):
                 "(set AGENT_RUNTIME=cli and configure HERMES_COMMAND); Dobot will not simulate input",
                 started,
             )
-        result = await hermes.computer_action(self.action, params)
+        if _desktop.locked():
+            return self.fail(self.name, "Desktop busy. Wait for the other action to finish.", started)
+        async with _desktop:
+            if sys.platform == "win32" and getattr(hermes, "mode", "") == "cli":
+                app = str(params.get("app") or "")
+                if not app or not await stable_target(app):
+                    return self.fail(self.name, "No stable matching foreground control. Focus the intended "
+                                     "application and stop typing before trying again.", started)
+            ctx.check_cancelled()
+            result = await hermes.computer_action(self.action, params)
         if not result.get("ok"):
             return self.fail(self.name, str(result.get("error", "computer action failed")), started)
         return self.ok(self.name, result, started)
@@ -79,6 +94,15 @@ class ComputerActionTool(Tool):
                     detail="runtime returned no accessibility readback",
                 )
             )
+        # A window title is not evidence that the right text reached the right field.
+        if self.action == "type":
+            target = params.get("target")
+            checks.append(CheckResult(
+                name="control_text_readback",
+                passed=bool(target and target == evidence.get("control") and params.get("text")
+                            and evidence.get("text") == params["text"] and not params.get("submit")),
+                detail="Requires exact target and value readback; submission needs a separate check.",
+            ))
         return VerificationResult(
             verified=all(check.passed for check in checks),
             checks=checks,
@@ -104,10 +128,11 @@ class ComputerClickTool(ComputerActionTool):
 class ComputerTypeTool(ComputerActionTool):
     name = "computer_type"
     action = "type"
-    description = "Type text into the focused field via Hermes."
+    description = "Type into a named field in a specified focused application via Hermes. Do not submit."
     parameters = {
         "type": "object",
         "properties": {
+            "app": {"type": "string"},
             "text": {"type": "string"},
             "target": {"type": "string"},
             "submit": {"type": "boolean", "default": False},
@@ -134,6 +159,7 @@ class ComputerScrollTool(ComputerActionTool):
     parameters = {
         "type": "object",
         "properties": {
+            "app": {"type": "string"},
             "direction": {"type": "string", "enum": ["up", "down"]},
             "amount": {"type": "integer", "default": 3},
         },
@@ -147,6 +173,7 @@ class ComputerDragTool(ComputerActionTool):
     parameters = {
         "type": "object",
         "properties": {
+            "app": {"type": "string"},
             "from": {"type": "object", "properties": {"x": {"type": "integer"}, "y": {"type": "integer"}}},
             "to": {"type": "object", "properties": {"x": {"type": "integer"}, "y": {"type": "integer"}}},
         },
