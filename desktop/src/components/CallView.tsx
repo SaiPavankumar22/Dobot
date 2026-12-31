@@ -24,7 +24,10 @@ function elapsedLabel(seconds: number): string {
   return `${minutes}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
-export function CallView({ onEnd }: { onEnd: () => void }) {
+export function CallView({ onEnd, onReviewTask }: {
+  onEnd: () => void;
+  onReviewTask?: (text: string) => void;
+}) {
   const [phase, setPhase] = useState<CallPhase>("connecting");
   const [status, setStatus] = useState<CallStatus | null>(null);
   const [hints, setHints] = useState<string[]>([]);
@@ -90,6 +93,23 @@ export function CallView({ onEnd }: { onEnd: () => void }) {
     feedRef.current?.scrollTo({ top: feedRef.current.scrollHeight, behavior: "smooth" });
   }, [turns.length, live]);
 
+  // Only a final *user* transcript may seed the editable composer. A spoken
+  // reply, live caption or interruption never submits a task or grants consent.
+  const spoken = [...turns].reverse().find((turn) => turn.role === "you")?.text.trim();
+  const review = spoken && onReviewTask && (
+    <button
+      type="button"
+      className="call__btn call__btn--round"
+      title="End the call and edit your last request in chat. Nothing is sent yet."
+      onClick={() => {
+        callRef.current?.end("Review in chat");
+        onReviewTask(spoken);
+      }}
+    >
+      Review last request in chat
+    </button>
+  );
+
   if (ended) {
     return (
       <div className="call call--ended call--orb">
@@ -100,6 +120,7 @@ export function CallView({ onEnd }: { onEnd: () => void }) {
         <div className="call__meta">
           {turns.length} exchange{turns.length === 1 ? "" : "s"} · {elapsedLabel(seconds)}
         </div>
+        {review}
         <button className="call__btn" onClick={onEnd}>
           Back to chat
         </button>
@@ -136,6 +157,7 @@ export function CallView({ onEnd }: { onEnd: () => void }) {
           {hints.map((hint) => <div key={hint}>{hint}</div>)}
         </details>
       )}
+      {review}
       <footer className="call__bar call__bar--orb">
         <button
           className={`call__btn call__btn--round ${muted ? "call__btn--active" : ""}`}

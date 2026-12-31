@@ -1008,51 +1008,6 @@ a {
   overflow: hidden;
 }
 
-.chat__workspace-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
-  gap: 16px;
-  padding: 22px 26px 30px;
-  overflow-y: auto;
-}
-
-.chat__workspace-card {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 10px;
-  text-align: left;
-  padding: 22px 24px;
-  min-height: 132px;
-  background: linear-gradient(160deg, var(--bg-elevated), color-mix(in srgb, var(--accent) 6%, var(--bg-elevated)));
-  border: 1px solid var(--border);
-  border-radius: 16px;
-  color: var(--text);
-  box-shadow: var(--elev-1);
-  transition: border-color 140ms ease, transform 140ms ease, box-shadow 140ms ease;
-}
-
-.chat__workspace-card:hover:not(:disabled) {
-  border-color: var(--accent);
-  transform: translateY(-3px);
-  box-shadow: var(--elev-2, 0 12px 28px rgba(0, 0, 0, 0.35));
-}
-
-.chat__workspace-card-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 16.5px;
-  font-weight: 700;
-  letter-spacing: 0.01em;
-}
-
-.chat__workspace-card-hint {
-  font-size: 13px;
-  line-height: 1.55;
-  color: var(--text-dim);
-}
-
 .chat__workspace-btn-label {
   display: inline-flex;
   align-items: center;

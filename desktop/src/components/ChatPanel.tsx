@@ -9,6 +9,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApprovalCard } from "./ApprovalCard";
 import { CallView } from "./CallView";
+import { IconMic } from "./Icons";
 import { PlanView } from "./PlanView";
 import { statusLabel } from "./DobotDot";
 import { native } from "../services/native";
@@ -154,7 +155,13 @@ export function ChatPanel() {
   if (callMode) {
     return (
     <div className="panel panel--call">
-        <CallView onEnd={endCall} />
+        <CallView
+          onEnd={endCall}
+          onReviewTask={(text) => {
+            endCall();
+            setDraft((current) => current.trim() ? `${current}\n${text}` : text);
+          }}
+        />
       </div>
     );
   }
@@ -197,9 +204,8 @@ export function ChatPanel() {
 
         {messages.length === 0 && (
           <div className="notice">
-            Ask a question, hold <span className="mono">Ctrl+Shift+Space</span> anywhere and speak, or
-            show Dobot a window (<span className="mono">Ctrl+Alt+L</span>). Try “clean my downloads
-            folder” to see the action firewall.
+            Type a request or use the mic to dictate a draft. To ask about a window, press{" "}
+            <span className="mono">Ctrl+Alt+L</span> and review the capture before sending.
           </div>
         )}
 
@@ -312,13 +318,14 @@ export function ChatPanel() {
           ) : (
             <>
               <textarea
+                aria-label="Message Dobot"
                 value={draft}
                 ref={inputRef}
                 autoFocus
                 placeholder={selection ? "Ask about the selected region…" : "Ask Dobot — or tap the mic and speak…"}
                 onChange={(event) => setDraft(event.target.value)}
                 onKeyDown={(event) => {
-                  if (event.key === "Enter" && !event.shiftKey) {
+                  if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                     event.preventDefault();
                     void submit();
                   }
@@ -333,9 +340,10 @@ export function ChatPanel() {
               <button
                 className="chip chat__mic"
                 onClick={() => void voice.start()}
-                title="Speak — audio is transcribed locally by Whisper"
+                aria-label="Dictate a draft"
+                title="Dictate a draft to review before sending"
               >
-                🎤
+                <IconMic />
               </button>
             </>
           )}
@@ -362,7 +370,7 @@ export function ChatPanel() {
           </div>
         )}
         <div className="row" style={{ justifyContent: "space-between" }}>
-          <label className="row" style={{ gap: 6, color: "var(--text-dim)", fontSize: 12 }}>
+          {selection && <label className="row" style={{ gap: 6, color: "var(--text-dim)", fontSize: 12 }}>
             <input
               type="checkbox"
               checked={useScreen}
@@ -370,7 +378,7 @@ export function ChatPanel() {
               onChange={(event) => setUseScreen(event.target.checked)}
             />
             include selected screen
-          </label>
+          </label>}
           <span className="mono" style={{ color: "var(--text-dim)" }}>
             Enter to send · Shift+Enter for a new line
           </span>

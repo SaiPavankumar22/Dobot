@@ -4,7 +4,10 @@
 // The ambient part of Dobot (the always-on floating dot) is opt-in and lives behind one switch in the
 // header. With the switch off, nothing of Dobot is on screen but this window.
 
-import { Fragment, useEffect, useRef, useState } from "react";
+import "./chat.css";
+import { WorkspaceGrid } from "../components/WorkspaceGrid";
+import { ChatStarters, ChatWelcome } from "../components/ChatWelcome";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Activity } from "../pages/Activity";
 import { Approvals } from "../pages/Approvals";
@@ -52,12 +55,12 @@ import type { AttachmentLimits, ChatAttachment, ChatMessage, ExecutionMode } fro
 
 /** The execution ladder. Each mode is a real approval threshold, not a label — see MODES below. */
 const MODES: { id: ExecutionMode; label: string; hint: string }[] = [
-  { id: "ask", label: "Ask", hint: "Answer and show the plan. Nothing is executed, ever." },
-  { id: "assist", label: "Assist", hint: "Confirm anything beyond a read before doing it." },
+  { id: "ask", label: "Ask", hint: "Answers and plans only." },
+  { id: "assist", label: "Assist", hint: "Asks before making changes." },
   {
     id: "agent",
     label: "Agent",
-    hint: "Safe, reversible work proceeds; anything risky stops for your approval.",
+    hint: "Runs safe steps and asks before risky ones.",
   },
 ];
 
@@ -70,10 +73,10 @@ const NAV = [
   { id: "memory", label: "Memory", hint: "What Dobot remembers about you and your work" },
   { id: "identity", label: "Identity", hint: "The documents that make Dobot yours" },
   { id: "skills", label: "Skills", hint: "Reusable workflows it can run again" },
-  { id: "activity", label: "Activity", hint: "The honest log of every step" },
+  { id: "activity", label: "Activity", hint: "Recent events and task history" },
   { id: "security", label: "Security", hint: "Permissions, guards and the kill switch" },
   { id: "doctor", label: "Doctor", hint: "Which capabilities are live, degraded or missing" },
-  { id: "settings", label: "Settings", hint: "Keys, connection, appearance" },
+  { id: "settings", label: "Settings", hint: "Provider privacy, keys and appearance" },
 ] as const;
 
 /** ChatGPT-style buckets for the Recent list — newest groups first, oldest last. */
@@ -120,65 +123,13 @@ function Section({ id, onBack, onWorkspace }: { id: string; onBack: () => void; 
   );
 }
 
-/**
- * The workspace picker: every sidebar section as a card, opened from the footer's Workspace
- * button. Cards navigate in-window (same as the old inline nav) so no second window ever spawns
- * from here.
- */
-function WorkspaceGrid({ onClose, onPick }: { onClose: () => void; onPick: (id: string) => void }) {
-  const approvals = useDobot((state) => state.approvals);
-  return (
-    <div className="chat__workspace">
-      <div className="chat__section-bar">
-        <button className="ghost" onClick={onClose} title="Back to the conversation">← Chat</button>
-        <strong>Workspace</strong>
-        <span className="chat__composer-spacer" />
-      </div>
-      <div className="chat__workspace-grid">
-        {NAV.map((item) => (
-          <button key={item.id} className="chat__workspace-card" onClick={() => onPick(item.id)}>
-            <span className="chat__workspace-card-title">
-              {item.label}
-              {item.id === "approvals" && approvals.length > 0 && (
-                <span className="chat__nav-badge">{approvals.length}</span>
-              )}
-            </span>
-            <span className="chat__workspace-card-hint">{item.hint}</span>
-          </button>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-const SUGGESTIONS: { title: string; detail: string; prompt: string; screen?: boolean }[] = [
-  {
-    title: "Tidy my Downloads folder",
-    detail: "See the action firewall preview every file before anything moves",
-    prompt: "Clean up my Downloads folder",
-  },
-  {
-    title: "Explain what's on my screen",
-    detail: "Select a region and Dobot reads it",
-    prompt: "Explain what is on my screen",
-    screen: true,
-  },
-  {
-    title: "Research something properly",
-    detail: "Source-aware web research with citations",
-    prompt: "Research the best local AI models I can run on a laptop GPU, and cite your sources",
-  },
-  {
-    title: "Plan my day",
-    detail: "Turn a messy list into an ordered plan",
-    prompt: "Help me plan my day and tell me the three things I should do first",
-  },
-];
-
 export function Chat() {
   const messages = useDobot((state) => state.messages);
   const approvals = useDobot((state) => state.approvals);
   const dotStatus = useDobot((state) => state.dotStatus);
+  const busy = useDobot((state) => state.busy);
+  const dotDetail = useDobot((state) => state.dotDetail);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
   const connected = useDobot((state) => state.connected);
   const connectionDetail = useDobot((state) => state.connectionDetail);
   const shadowMode = useDobot((state) => state.shadowMode);
@@ -217,6 +168,23 @@ export function Chat() {
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const imageRef = useRef<HTMLInputElement>(null);
+  const mainRef = useRef<HTMLElement>(null);
+  const closeSidebarRef = useRef<HTMLButtonElement>(null);
+  const plusRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    const main = mainRef.current;
+    if (!main || !sidebarOpen) return;
+    const narrow = window.matchMedia("(max-width: 860px)");
+    const close = () => setSidebarOpen(false);
+    narrow.addEventListener("change", close);
+    main.inert = true;
+    closeSidebarRef.current?.focus();
+    return () => {
+      main.inert = false;
+      narrow.removeEventListener("change", close);
+    };
+  }, [sidebarOpen]);
 
   useEffect(() => {
     if (!composerMenuOpen) return;
@@ -270,19 +238,59 @@ export function Chat() {
   }
 
   const pending = approvals.length > 0;
+  const home = messages.length === 0;
+  const latest = messages[messages.length - 1];
+  const executing = dotStatus === "THINKING" || dotStatus === "EXECUTING";
+  const working = executing || (busy && ["PENDING", "PLANNING", "IN_PROGRESS"].includes(latest?.status ?? ""));
+  const hasContext = attachments.length > 0 || Boolean(includeSelection && selection);
+  const researching = researchMode && !hasContext;
+  // Research takes a plain query. Never silently drop local context or resume
+  // sending queries to the web when a file or screenshot is removed.
+  useEffect(() => {
+    if (hasContext) setResearchMode(false);
+  }, [hasContext]);
+  const formats = textExtensions(limits).filter((ext) => [".pdf", ".docx", ".xlsx"].includes(ext));
+
+  const documentHint = formats.length
+    ? `${formats.map((ext) => ext.slice(1).toUpperCase()).join(", ")} · ${formatBytes(limits.files.document_max_bytes ?? limits.files.max_bytes)}`
+    : "";
+
+  useLayoutEffect(() => {
+    const input = composerRef.current;
+    if (!input) return;
+    input.style.height = "auto";
+    input.style.height = `${input.scrollHeight}px`;
+  }, [draft, voice.phase, section, workspaceOpen]);
 
   useEffect(() => {
-    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
-  }, [messages.length, dotStatus, lastError]);
+    if (!sidebarOpen && !composerMenuOpen) return;
+    const close = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      setSidebarOpen(false);
+      setComposerMenuOpen(false);
+      if (composerMenuOpen) plusRef.current?.focus();
+      else requestAnimationFrame(() => composerRef.current?.focus());
+    };
+    document.addEventListener("keydown", close);
+    return () => document.removeEventListener("keydown", close);
+  }, [sidebarOpen, composerMenuOpen]);
+
+  const followThread = useRef(true);
+  useEffect(() => {
+    if (latest?.role === "user" || latest?.status === "PLANNING") followThread.current = true;
+    const thread = scrollRef.current;
+    if (thread && followThread.current) thread.scrollTop = thread.scrollHeight;
+  }, [latest, lastError, section, workspaceOpen]);
 
   async function submit() {
     const text = draft.trim();
     if (!text && attachments.length === 0) return;
+    followThread.current = true;
     const sending = attachments;
     setDraft("");
     setAttachments([]);
     setRejections([]);
-    if (researchMode && sending.length === 0) {
+    if (researching) {
       await research(text, researchDepth);
       return;
     }
@@ -307,10 +315,14 @@ export function Chat() {
   }
 
   return (
-    <div className="chat">
-      <aside className="chat__sidebar">
+    <div className={`chat desk${sidebarOpen ? " desk--open" : ""}`}>
+      {sidebarOpen && <button tabIndex={-1} className="desk-scrim" aria-label="Close sidebar" onClick={() => setSidebarOpen(false)} />}
+      <aside className="chat__sidebar" aria-label="Conversations" onClick={(event) => {
+        if ((event.target as Element).closest("button")) setSidebarOpen(false);
+      }}>
         <div className="chat__brand">
-          <img className="chat__brand-logo" src="/branding/dobot-logo.png" alt="Dobot" />
+          <img src="/branding/dobot-icon.png" width="30" height="30" alt="" /> Dobot
+          <button ref={closeSidebarRef} className="icon-btn desk-toggle" aria-label="Close sidebar" onClick={() => setSidebarOpen(false)}><IconClose /></button>
         </div>
 
         <button
@@ -318,14 +330,23 @@ export function Chat() {
           onClick={() => {
             setWorkspaceOpen(false);
             setSection(null);
+            followThread.current = true;
             newConversation();
+            requestAnimationFrame(() => composerRef.current?.focus());
           }}
           title="Start a fresh conversation"
         >
-          ＋ New chat
+          <IconPlus size={17} /> New chat
         </button>
 
-        <div className="chat__section-label">Recent</div>
+        <button className="ghost desk-nav" onClick={() => { setWorkspaceOpen(false); openSection("tasks"); }}>
+          <IconFile size={16} /> Tasks
+        </button>
+        <button className="ghost desk-nav" onClick={() => { setWorkspaceOpen(false); openSection("approvals"); }}>
+          <IconEye size={16} /> Approvals
+          {pending && <span className="chat__nav-badge">{approvals.length}</span>}
+        </button>
+        <div className="chat__section-label">Recent chats</div>
         <div className="chat__threads">
           {conversations.length === 0 && <div className="chat__empty-hint">No conversations yet</div>}
           {THREAD_GROUPS.map((group) => {
@@ -337,12 +358,14 @@ export function Chat() {
                 {items.map((conversation) => (
                   <button
                     key={conversation.id}
+                    aria-current={conversation.id === activeConversationId ? "page" : undefined}
                     className={`chat__thread${
                       conversation.id === activeConversationId ? " chat__thread--active" : ""
                     }`}
                     onClick={() => {
                       setWorkspaceOpen(false);
                       setSection(null);
+                      followThread.current = true;
                       void openConversation(conversation.id);
                     }}
                     title={conversation.summary || conversation.title}
@@ -362,22 +385,18 @@ export function Chat() {
         </div>
 
         <div className="chat__sidebar-footer">
-          <span className={`chip ${connected ? "chip--ok" : "chip--danger"}`} title={connectionDetail}>
-            {connected ? "backend connected" : "backend offline"}
-          </span>
           <button
             className="ghost chat__workspace-btn"
             onClick={() => {
               setSection(null);
               setWorkspaceOpen(true);
             }}
-            title="Every workspace section, as cards"
+            title="Open workspace"
           >
             <span className="chat__workspace-btn-label">
               <IconGrid size={15} />
               Workspace
             </span>
-            {approvals.length > 0 && <span className="chat__nav-badge">{approvals.length}</span>}
           </button>
           {native.isNative && (
             <button className="ghost" onClick={() => void native.quit()}>
@@ -387,7 +406,7 @@ export function Chat() {
         </div>
       </aside>
 
-      <main className="chat__main">
+      <main ref={mainRef} className="chat__main">
         {section ? (
           <Section
             id={section}
@@ -399,6 +418,7 @@ export function Chat() {
           />
         ) : workspaceOpen ? (
           <WorkspaceGrid
+            sections={NAV}
             onClose={() => setWorkspaceOpen(false)}
             onPick={(id) => {
               setWorkspaceOpen(false);
@@ -408,19 +428,24 @@ export function Chat() {
         ) : (
           <>
         <header className="chat__header">
-          <div className="chat__heading">
-            <div className="chat__title">Dobot</div>
-            <div className="chat__subtitle">
-              <span className={`chat__status-dot chat__status-dot--${dotStatus}`} />
-              {connected ? statusLabel(dotStatus) : "waiting for the backend"}
-            </div>
+          <button className="icon-btn desk-toggle" aria-label="Open sidebar" aria-expanded={sidebarOpen} onClick={() => setSidebarOpen(true)}>
+            <svg width="18" height="18" viewBox="0 0 20 20" stroke="currentColor" aria-hidden="true"><path d="M2 4h16M2 10h16M2 16h16" /></svg>
+          </button>
+          <div className="chat__subtitle" role="status" title={connectionDetail}>
+            <span className={`chat__status-dot chat__status-dot--${connected ? dotStatus : "ERROR"}`} />
+            {connected ? statusLabel(dotStatus) : "Reconnecting…"}
           </div>
           <div className="chat__header-actions">
+            {(executing || (working && latest?.taskId) || pending) && (
+              <button className="tool-chip tool-chip--danger" onClick={() => void kill()} title="Stop the active task">
+                <IconStopCircle size={15} /> Stop
+              </button>
+            )}
             <div className="chat__always-on">
               <Switch
                 checked={dotEnabled}
                 onChange={(value) => void setDotEnabled(value)}
-                label="Always on"
+                label="Floating dot"
                 hint="Keep Dobot's floating dot on screen above every window"
               />
             </div>
@@ -429,46 +454,17 @@ export function Chat() {
 
         {dotEnabled && (
           <div className="chat__banner">
-            The floating dot is on screen. Drag it anywhere, single-click it for the quick menu
-            (chat · snip · voice), double-click it for a quick ask, or turn{" "}
-            <strong>Always on</strong> off to go back to a plain chat window.
+            Click the floating dot for shortcuts or double-click to ask a question.
           </div>
         )}
 
-        <div className="chat__scroll" ref={scrollRef}>
-          {messages.length === 0 ? (
-            <div className="chat__hero">
-              <img className="chat__hero-mark" src="/branding/dobot-logo.png" alt="" />
-              <h1>An AI that doesn&apos;t just answer you.</h1>
-              <p>
-                Ask a question, point Dobot at your screen, or hand it a job. It plans what it will do,
-                shows you the plan, asks before anything risky, and remembers what matters.
-              </p>
-              <div className="chat__suggestions">
-                {SUGGESTIONS.map((item) => (
-                  <button
-                    key={item.title}
-                    className="chat__suggestion"
-                    onClick={() => {
-                      setDraft(item.prompt);
-                      composerRef.current?.focus();
-                      if (item.screen) void startScreenCapture();
-                    }}
-                  >
-                    <span className="chat__suggestion-title">{item.title}</span>
-                    <span className="chat__suggestion-detail">{item.detail}</span>
-                  </button>
-                ))}
-              </div>
-              <div className="chat__hero-foot">
-                <span className="mono">Ctrl+Shift+Space</span> talk · <span className="mono">Ctrl+Alt+L</span>{" "}
-                show a window · <span className="mono">Ctrl+Shift+S</span> select screen ·{" "}
-                <span className="mono">Ctrl+Alt+D</span> dashboard · <span className="mono">Ctrl+Shift+Esc</span>{" "}
-                stop
-              </div>
-            </div>
-          ) : (
-            <div className="chat__thread-view">
+        <div className={`desk-stage${home ? " desk-stage--home" : ""}`}>
+          {home ? <ChatWelcome /> : (
+            <div className="chat__scroll" ref={scrollRef} onScroll={(event) => {
+              const el = event.currentTarget;
+              followThread.current = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
+            }}>
+            <div className="chat__thread-view" role="log" aria-label="Conversation">
               {messages.map((message) => (
                 <Message
                   key={message.id}
@@ -476,10 +472,9 @@ export function Chat() {
                   onOpenDashboard={() => openSection("tasks")}
                 />
               ))}
-              {lastError && <div className="notice notice--danger">{lastError}</div>}
+            </div>
             </div>
           )}
-        </div>
 
         <footer
           className={`chat__composer ${dragging ? "chat__composer--drop" : ""}`}
@@ -549,7 +544,8 @@ export function Chat() {
                 </div>
               ))}
               <span className="attach-strip__limit">
-                images ≤ {formatBytes(limits.images.max_bytes)} each · files ≤ {formatBytes(limits.files.max_bytes)} each
+                Images · {formatBytes(limits.images.max_bytes)} / Text · {formatBytes(limits.files.max_bytes)}
+                {documentHint && ` / ${documentHint}`}
               </span>
             </div>
           )}
@@ -568,11 +564,13 @@ export function Chat() {
             </div>
           )}
 
-          {dragging && <div className="chat__drop-hint">Drop to attach — images and text files</div>}
+          {dragging && <div className="chat__drop-hint">Drop to attach images or documents</div>}
 
-          {!connected && (
-            <div className="notice notice--warn">
-              <>Dobot is starting the local backend. Please wait a moment…</>
+          {lastError && lastError !== latest?.text && <div role="alert" className="notice notice--danger">{lastError}</div>}
+          {working && !pending && (
+            <div className="desk-progress" role="status">
+              <span>{executing && dotDetail ? dotDetail : "Working…"}</span>
+              <button className="ghost" onClick={() => openSection("tasks")}>View tasks →</button>
             </div>
           )}
 
@@ -588,113 +586,39 @@ export function Chat() {
             </div>
           )}
 
-          <div className="composer__toolbar">
-            <div className="segmented" role="group" aria-label="Execution mode">
-              {MODES.map((item) => (
-                <button
-                  key={item.id}
-                  className={`segmented__item ${mode === item.id ? "segmented__item--active" : ""}`}
-                  aria-pressed={mode === item.id}
-                  title={item.hint}
-                  onClick={() => setMode(item.id)}
-                >
-                  {item.label}
-                </button>
-              ))}
-            </div>
-            <span className="composer__mode-hint">{MODES.find((item) => item.id === mode)?.hint}</span>
-            <span className="chat__composer-spacer" />
-            <button
-              className={`tool-chip ${shadowMode ? "tool-chip--on" : ""}`}
-              onClick={() => void setShadowMode(!shadowMode)}
-              title="Plan and preview actions without executing anything"
-            >
-              <IconMoon size={14} />
-              Shadow {shadowMode ? "on" : "off"}
-            </button>
-            <button
-              className={`tool-chip ${researchMode ? "tool-chip--on" : ""}`}
-              onClick={() => {
-                setResearchMode(!researchMode);
-                setResearchDepth("quick");
-              }}
-              title={
-                researchDepth === "deep"
-                  ? "Use DeepAgents multi-search research with citations"
-                  : "Use the fast Tavily research pipeline and answer with citations"
-              }
-            >
-              <IconSearch size={14} />
-              {researchMode ? (researchDepth === "deep" ? "Deep research on" : "Quick research on") : "Research off"}
-            </button>
-            <button
-              className={`tool-chip ${selection ? "tool-chip--on" : ""}`}
-              onClick={() => void startScreenCapture()}
-              disabled={capturing}
-              title="Capture a region of your screen for the next message"
-            >
-              <IconScreen size={14} />
-              {selection ? "Screen attached" : "Select screen"}
-            </button>
-            {native.isNative && (
-              <button
-                className="tool-chip"
-                onClick={() => void captureActiveWindow()}
-                disabled={capturing}
-                title="Show Dobot the window you are in — Ctrl+Alt+L — and check it before it goes"
-              >
-                <IconEye size={14} />
-                This window
-              </button>
-            )}
-            {selection && (
-              <button className="tool-chip" onClick={clearSelection} title="Remove the selected region">
-                <IconClose size={12} />
-                clear
-              </button>
-            )}
-            <button
-              className="tool-chip tool-chip--danger"
-              onClick={() => void kill()}
-              title="Stop the active task"
-            >
-              <IconStopCircle size={13} />
-              Stop
-            </button>
-          </div>
-
           {selection?.image && (
             <img className="mini-thumb" src={previewDataUrl(selection) ?? undefined} alt="selected region" />
           )}
 
           <div className="composer">
-            <div className="composer__plus-wrap">
+            <div className="composer__plus-wrap" onBlur={(event) => {
+              if (!event.currentTarget.contains(event.relatedTarget)) setComposerMenuOpen(false);
+            }}>
               <button
+                ref={plusRef}
                 className={`icon-btn composer__plus ${composerMenuOpen ? "composer__plus--open" : ""}`}
                 onClick={() => setComposerMenuOpen((open) => !open)}
                 title="Add files or start deep research"
                 aria-label="Add files or start deep research"
                 aria-expanded={composerMenuOpen}
-                aria-haspopup="menu"
               >
                 <IconPlus />
               </button>
               {composerMenuOpen && (
-                <div className="composer__plus-menu" role="menu">
+                <div className="composer__plus-menu" role="group" aria-label="Attachments and research">
                   <button
                     type="button"
-                    role="menuitem"
                     onClick={() => {
                       setComposerMenuOpen(false);
                       fileRef.current?.click();
                     }}
                   >
                     <IconFile size={16} />
-                    <span><strong>Add files</strong><small>Text and code documents</small></span>
+                    <span><strong>Add files</strong><small>Text &amp; code · {formatBytes(limits.files.max_bytes)}
+                      {documentHint && <><br />{documentHint}</>}</small></span>
                   </button>
                   <button
                     type="button"
-                    role="menuitem"
                     onClick={() => {
                       setComposerMenuOpen(false);
                       imageRef.current?.click();
@@ -705,8 +629,8 @@ export function Chat() {
                   </button>
                   <button
                     type="button"
-                    role="menuitem"
-                    className={researchMode ? "composer__plus-menu-item--active" : ""}
+                    disabled={hasContext}
+                    className={researching ? "composer__plus-menu-item--active" : ""}
                     onClick={() => {
                       setComposerMenuOpen(false);
                       setResearchMode(true);
@@ -720,6 +644,63 @@ export function Chat() {
                 </div>
               )}
             </div>
+            <button
+              className={`tool-chip ${shadowMode ? "tool-chip--on" : ""}`}
+              aria-label="Shadow mode"
+              aria-pressed={shadowMode}
+              onClick={() => void setShadowMode(!shadowMode)}
+              title="Plan and preview actions without executing anything"
+            >
+              <IconMoon size={14} />
+              <span>Shadow</span>
+            </button>
+            <button
+              disabled={hasContext}
+              aria-label={researching && researchDepth === "deep" ? "Deep research" : "Research"}
+              aria-pressed={researching}
+              className={`tool-chip ${researching ? "tool-chip--on" : ""}`}
+              onClick={() => {
+                setResearchMode(!researchMode);
+                setResearchDepth("quick");
+              }}
+              title={
+                hasContext ? "Remove attachments to research a text query" : researchDepth === "deep"
+                  ? "Use DeepAgents multi-search research with citations"
+                  : "Use the fast Tavily research pipeline and answer with citations"
+              }
+            >
+              <IconSearch size={14} />
+              <span>{researching && researchDepth === "deep" ? "Deep research" : "Research"}</span>
+            </button>
+            <button
+              className={`tool-chip ${selection ? "tool-chip--on" : ""}`}
+              onClick={() => void startScreenCapture()}
+              disabled={capturing}
+              aria-label="Select screen"
+              title="Capture a region of your screen for the next message"
+            >
+              <IconScreen size={14} />
+              <span>{selection ? "Selected" : "Select screen"}</span>
+            </button>
+            {native.isNative && (
+              <button
+                className="tool-chip"
+                onClick={() => void captureActiveWindow()}
+                disabled={capturing}
+                aria-label="This window"
+                title="Show Dobot the window you are in — Ctrl+Alt+L — and check it before it goes"
+              >
+                <IconEye size={14} />
+                <span>This window</span>
+              </button>
+            )}
+            {selection && (
+              <button className="tool-chip" onClick={clearSelection} title="Remove the selected region">
+                <IconClose size={12} />
+                clear
+              </button>
+            )}
+            <span className="chat__composer-spacer" />
             {voice.phase !== "idle" ? (
               <>
                 <button
@@ -746,15 +727,13 @@ export function Chat() {
               <>
                 <textarea
                   ref={composerRef}
+                  aria-label="Message Dobot"
                   value={draft}
                   placeholder={
-                    selection
-                      ? "Ask about the selected region…"
-                      : mode === "ask"
-                        ? "Ask a question — Ask mode runs nothing…"
-                        : attachments.length
-                          ? "Tell Dobot what to do with what you attached…"
-                          : "Message Dobot…"
+                    researching ? "What would you like to research?" :
+                    selection && includeSelection ? "Ask about the selected region…" :
+                    attachments.length ? "What should I look for in these files?" :
+                    home ? "Describe a task, ask a question, or drop a file…" : "Message Dobot…"
                   }
                   onChange={(event) => setDraft(event.target.value)}
                   onPaste={(event) => {
@@ -765,7 +744,7 @@ export function Chat() {
                     }
                   }}
                   onKeyDown={(event) => {
-                    if (event.key === "Enter" && !event.shiftKey) {
+                    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                       event.preventDefault();
                       void submit();
                     }
@@ -794,14 +773,34 @@ export function Chat() {
                 voice.phase === "processing" ||
                 (voice.phase === "idle" && !draft.trim() && attachments.length === 0)
               }
-              title={voice.phase === "recording" ? "Send what you said (Enter)" : "Send (Enter)"}
-              aria-label="Send"
+              title={voice.phase === "recording" ? "Transcribe into the draft" : "Send (Enter)"}
+              aria-label={voice.phase === "recording" ? "Transcribe into the draft" : "Send"}
             >
-              <IconSend />
+              {voice.phase === "recording" ? <IconStopCircle /> : <IconSend />}
             </button>
           </div>
           <div className="chat__composer-note">
-            <label className="row" style={{ gap: 6, color: "var(--text-dim)", fontSize: 12 }}>
+            <div className="segmented" role="group" aria-label="Execution mode">
+              {MODES.map((item) => (
+                <button
+                  key={item.id}
+                  className={`segmented__item ${mode === item.id ? "segmented__item--active" : ""}`}
+                  aria-pressed={mode === item.id}
+                  disabled={researching}
+                  title={item.hint}
+                  onClick={() => setMode(item.id)}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+            <span className="desk-mode" aria-live="polite">
+              {researching ? "Web research with sources. No task actions." :
+                shadowMode ? "Shadow mode: preview actions without running them." :
+                MODES.find((item) => item.id === mode)?.hint}
+            </span>
+            {!selection && voice.phase === "idle" && <span className="desk-shortcut">Shift + Enter for a new line</span>}
+            {selection && <label className="row" style={{ gap: 6, color: "var(--text-dim)", fontSize: 12 }}>
               <input
                 type="checkbox"
                 checked={includeSelection}
@@ -809,16 +808,20 @@ export function Chat() {
                 onChange={(event) => setIncludeSelection(event.target.checked)}
               />
               attach the selected screen region
-            </label>
-            {voice.phase === "recording" ? (
-              <span className="listening__hint">Listening — say it all, then Send · Esc to cancel</span>
-            ) : (
-              <span className="mono" style={{ color: "var(--text-dim)" }}>
-                Enter to send · Shift+Enter for a new line
-              </span>
-            )}
+            </label>}
+            {voice.phase === "recording" && <span className="listening__hint">Listening · Finish to review · Esc to cancel</span>}
           </div>
         </footer>
+        {home && <ChatStarters onPick={(prompt, screen) => {
+          setResearchMode(false);
+          setDraft((current) => current.trim() ? `${current}\n${prompt}` : prompt);
+          composerRef.current?.focus();
+          if (screen) {
+            setIncludeSelection(true);
+            void startScreenCapture();
+          }
+        }} />}
+        </div>
           </>
         )}
       </main>
@@ -979,7 +982,14 @@ function renderMarkdown(body: string): React.ReactNode[] {
 
 function Message({ message, onOpenDashboard }: { message: ChatMessage; onOpenDashboard: () => void }) {
   const isUser = message.role === "user";
+  const [copyStatus, setCopyStatus] = useState("Copy");
   const [lightbox, setLightbox] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (copyStatus === "Copy") return;
+    const timer = window.setTimeout(() => setCopyStatus("Copy"), 2400);
+    return () => window.clearTimeout(timer);
+  }, [copyStatus]);
 
   useEffect(() => {
     if (!lightbox) return;
@@ -996,13 +1006,13 @@ function Message({ message, onOpenDashboard }: { message: ChatMessage; onOpenDas
       data-message-id={message.id}
     >
       <div className={`chat__avatar ${isUser ? "chat__avatar--user" : "chat__avatar--dobot"}`}>
-        {isUser ? "You" : "●"}
+        {isUser ? "You" : <img src="/branding/dobot-icon.png" alt="Dobot" width="28" height="28" />}
       </div>
       <div className="chat__bubble-wrap">
         <div className="chat__bubble">
           {(message.status || message.plan) && (
             <div className="message__meta">
-              {message.status && <span className={`status status--${message.status}`}>{message.status}</span>}
+              {message.status && <span className={`status status--${message.status}`}>{message.status.replaceAll("_", " ")}</span>}
               {message.plan && (
                 <span className="mono" style={{ color: "var(--text-dim)" }}>
                   {message.plan.used_model} · {message.plan.model_tier}
@@ -1021,6 +1031,14 @@ function Message({ message, onOpenDashboard }: { message: ChatMessage; onOpenDas
                     src={item.previewUrl}
                     alt={item.name}
                     title="Click to view full size"
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" || event.key === " ") {
+                        event.preventDefault();
+                        setLightbox(item.previewUrl!);
+                      }
+                    }}
                     onClick={() => setLightbox(item.previewUrl!)}
                   />
                 ) : (
@@ -1057,6 +1075,21 @@ function Message({ message, onOpenDashboard }: { message: ChatMessage; onOpenDas
                 </a>
               ))}
             </div>
+          )}
+          {!isUser && message.text && (!message.status || message.status === "COMPLETED") && (
+            <button className="ghost desk-copy" aria-live="polite" onClick={async () => {
+              try {
+                await navigator.clipboard.writeText(message.text);
+                setCopyStatus("Copied");
+              } catch {
+                setCopyStatus("Couldn’t copy. Select the text instead.");
+              }
+            }}>
+              <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+                <rect x="7" y="7" width="10" height="11" rx="2" /><path d="M4 13H3a1 1 0 0 1-1-1V4a2 2 0 0 1 2-2h8a1 1 0 0 1 1 1v1" />
+              </svg>
+              {copyStatus}
+            </button>
           )}
           {message.approvals && message.approvals.length > 0 && (
             <button className="ghost" onClick={onOpenDashboard}>

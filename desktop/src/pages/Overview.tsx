@@ -17,21 +17,24 @@ export function Overview() {
 
   const byStatus = dashboard?.tasks.by_status ?? {};
   const completed = byStatus.COMPLETED ?? 0;
-  const pending = (byStatus.PENDING ?? 0) + (byStatus.PLANNING ?? 0) + (byStatus.IN_PROGRESS ?? 0);
+  const pending = ["PENDING", "QUEUED", "PLANNING", "IN_PROGRESS", "VERIFYING", "RETRYING"].reduce((n, key) => n + (byStatus[key] ?? 0), 0);
   const waiting = dashboard?.approvals.pending ?? 0;
   const inProgress = dashboard?.tasks.in_progress ?? [];
 
   return (
     <>
-      <h1>Dobot</h1>
-      <p className="subtle">An AI that doesn't just answer you. It works for you.</p>
-
-      <LevelCard />
+      <h1>Overview</h1>
+      <p className="subtle">{!dashboard ? "Waiting for workspace data…" : waiting
+        ? `${waiting} pending approval${waiting === 1 ? "" : "s"}. Open Approvals to review.`
+        : "No pending approvals."}</p>
+      {!!byStatus.RECOVERY_REQUIRED && <p className="notice">
+        Interrupted tasks: {byStatus.RECOVERY_REQUIRED}. Review the results in Tasks before retrying.
+      </p>}
 
       <Stats
         items={[
           {
-            label: "Tasks today",
+            label: "Recent tasks",
             value: dashboard?.tasks.total ?? 0,
             hint: `${pending} open · ${completed} completed`,
           },
@@ -60,7 +63,7 @@ export function Overview() {
           <span
             key={name}
             className={`chip ${
-              value.includes("connected") || value.includes("available") ? "chip--ok" : "chip--warn"
+              /^(?:connected|available)$|:available$/.test(value) ? "chip--ok" : "chip--warn"
             }`}
           >
             {name}: {value}
@@ -98,6 +101,7 @@ export function Overview() {
 
       <h2>Recent activity</h2>
       <ActivityTimeline events={events} limit={12} />
+      <LevelCard />
     </>
   );
 }

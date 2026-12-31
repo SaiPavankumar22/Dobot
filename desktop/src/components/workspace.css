@@ -1,0 +1,22 @@
+.workhub-scroll { overflow-y: auto; container-type: inline-size; }
+.workhub { margin: 0 auto; max-width: 1080px; padding: clamp(18px, 4cqw, 44px); }
+.workhub header, .workhub-search, .workhub-alerts { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.workhub header { justify-content: space-between; }
+.workhub h1 { font: 600 clamp(24px, 4cqw, 32px)/1.25 var(--font-display); letter-spacing: -.04em; margin: 0; }
+.workhub h2 { margin: 24px 0 10px; font: 600 13px/1.4 var(--font-display); color: var(--text-dim); }
+.workhub-search { gap: 8px; padding: 0 12px; background: var(--bg-elevated); border-radius: 12px; border: 1px solid var(--border); color: var(--text-dim); }
+.workhub .workhub-search input { border: 0; padding: 9px 0; background: none; font-size: 14px; width: 165px; outline: none; box-shadow: none; }
+.workhub-search:focus-within, .workhub button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.workhub-alerts { margin-top: 18px; }
+.workhub-alerts button { color: var(--text); background: color-mix(in srgb, var(--warn) 10%, var(--bg)); border-color: color-mix(in srgb, var(--warn) 42%, var(--border)); }
+.workhub-links { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.workhub .workhub-links button { display: flex; align-items: center; gap: 14px; text-align: left; padding: 16px; background: var(--bg-elevated); border-radius: 14px; box-shadow: none; }
+.workhub .workhub-links button:hover { background: color-mix(in srgb, var(--accent) 6%, var(--bg-elevated)); }
+.workhub-links svg { color: var(--accent); flex: none; }
+.workhub-links strong { font-size: 15px; }
+.workhub-links small { display: block; color: var(--text-dim); font-size: 13px; line-height: 1.45; margin-top: 3px; white-space: normal; }
+@container (max-width: 560px) { .workhub-links { grid-template-columns: minmax(0, 1fr); } }
+@container (min-width: 1020px) {
+  .workhub-links { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .workhub .workhub-links button { flex-direction: column; align-items: flex-start; }
+}

@@ -56,7 +56,8 @@ export function Dashboard() {
           <span style={{ color: "var(--accent)" }}>●</span> Dobot
         </div>
         {SECTIONS.map((item) => (
-          <div
+          <button
+            aria-current={section === item.id ? "page" : undefined}
             key={item.id}
             className={`sidebar__item ${section === item.id ? "sidebar__item--active" : ""}`}
             onClick={() => {
@@ -70,7 +71,7 @@ export function Dashboard() {
                 {approvals.length}
               </span>
             )}
-          </div>
+          </button>
         ))}
         <div className="sidebar__footer">
           <span className={`chip ${connected ? "chip--ok" : "chip--danger"}`}>
@@ -80,7 +81,7 @@ export function Dashboard() {
           <button onClick={() => void native.openPanel()}>Open panel</button>
         </div>
       </aside>
-      <main className="main">
+      <main className="main" key={section}>
         {section === "guide" && <Guide />}
         {section === "overview" && <Overview />}
         {section === "tasks" && <Tasks />}
