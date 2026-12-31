@@ -217,6 +217,14 @@ class Consolidator:
             self._last = report
             return report
 
+        # Confirmed preferences never enter promotion, working notes or the review model.
+        # Expiry is enforced on every read; maintenance only reclaims the stored rows.
+        if not dry_run and getattr(self.memory, "preferences", None) is not None:
+            try:
+                await self.memory.preferences.purge_expired()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("preference cleanup failed (%s)", exc)
+
         report.scanned = len(records)
         now = datetime.now(UTC)
 

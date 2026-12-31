@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Query
 
 from app.api.deps import ServicesDep
+from app.memory.preferences import Preference, PreferenceInput
 from app.schemas import MemoryCreateRequest, MemoryHit, MemoryRecord, MemoryType
 
 router = APIRouter(prefix="/memory", tags=["memory"])
@@ -26,9 +27,15 @@ async def stats(services: ServicesDep) -> dict:
 
 
 @router.get("/recall", response_model=list[MemoryHit])
-async def recall(services: ServicesDep, q: str = Query(..., min_length=1), limit: int = 6) -> list[MemoryHit]:
-    """Show what retrieval would surface for a query — the audit view for injected context."""
-    return await services.memory.recall(q, limit=limit)
+async def recall(
+    services: ServicesDep,
+    q: str = Query(..., min_length=1),
+    limit: int = 6,
+    project_id: str = "",
+) -> list[MemoryHit]:
+    """Preview project pins (without marking them used) plus the general search results."""
+    pins = await services.memory.preferences.recall(project_id) if project_id else []
+    return pins + await services.memory.recall(q, limit=limit)
 
 
 @router.post("", response_model=MemoryRecord)
@@ -61,3 +68,33 @@ async def prune(
 ) -> dict:
     removed = await services.memory.prune(type=type, older_than_days=older_than_days)
     return {"removed": removed, "older_than_days": older_than_days}
+
+
+@router.get("/preferences")
+async def preferences(services: ServicesDep, project_id: str | None = None) -> list[Preference]:
+    return await services.memory.preferences.list(project_id)
+
+
+@router.post("/preferences")
+async def add_preference(request: PreferenceInput, services: ServicesDep) -> Preference:
+    try:
+        return await services.memory.preferences.save(request)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.put("/preferences/{preference_id}")
+async def correct_preference(preference_id: str, request: PreferenceInput, services: ServicesDep) -> Preference:
+    try:
+        return await services.memory.preferences.save(request, preference_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.delete("/preferences/{preference_id}")
+async def forget_preference(preference_id: str, project_id: str, services: ServicesDep) -> dict:
+    if not await services.memory.preferences.forget(project_id, preference_id):
+        raise HTTPException(status_code=404, detail="Preference no longer available.")
+    return {"deleted": True}

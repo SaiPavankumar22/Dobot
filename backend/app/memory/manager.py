@@ -5,9 +5,11 @@ from __future__ import annotations
 from collections.abc import Sequence
 from datetime import UTC, datetime
 
+from app.config import Settings
 from app.events import EventBus, EventType, get_event_bus
 from app.logging_setup import get_logger
 from app.memory.embeddings import Embedder, build_embedder
+from app.memory.preferences import PreferenceBook
 from app.memory.retriever import Retriever
 from app.memory.store import RecordStore
 from app.memory.vectors import VectorStore, build_vector_store
@@ -26,6 +28,7 @@ class MemoryManager:
         bus: EventBus | None = None,
     ) -> None:
         self.store = store
+        self.preferences = PreferenceBook(store)
         self.vectors = vectors
         self.embedder = embedder
         self.bus = bus or get_event_bus()
@@ -40,6 +43,8 @@ class MemoryManager:
         tags: Sequence[str] | None = None,
         source: str = "chat",
     ) -> MemoryRecord:
+        if type == MemoryType.PREFERENCE and source not in {"manual", "chat"}:
+            raise ValueError("Preferences require user confirmation in Memory.")
         record = MemoryRecord(
             type=type,
             content=content.strip(),
@@ -203,7 +208,9 @@ class MemoryManager:
         await self.vectors.close()
 
 
-def build_memory_manager(store: RecordStore, bus: EventBus | None = None) -> MemoryManager:
-    embedder = build_embedder()
-    vectors = build_vector_store(dim=getattr(embedder, "dim", 512))
+def build_memory_manager(
+    store: RecordStore, bus: EventBus | None = None, settings: Settings | None = None
+) -> MemoryManager:
+    embedder = build_embedder(settings)
+    vectors = build_vector_store(settings=settings, dim=getattr(embedder, "dim", 512))
     return MemoryManager(store=store, vectors=vectors, embedder=embedder, bus=bus)

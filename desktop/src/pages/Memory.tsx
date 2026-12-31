@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Record, Stats, Toolbar } from "../components/PageBits";
+import { ChatPreferences } from "./ChatPreferences";
 import { api } from "../services/api";
 import type { MemoryHit, MemoryRecord } from "../types";
 
@@ -32,10 +33,12 @@ export function Memory() {
     <>
       <h1>Memory</h1>
       <p className="subtle">
-        Everything Dobot remembers is listed here and can be deleted. Nothing is injected into a prompt
-        without appearing in the recall view below.
+        Keep preferences in one chat, or save general notes for use across chats.
       </p>
 
+      <ChatPreferences />
+
+      <h2>General memory · All chats</h2>
       <Stats
         items={[
           { label: "Memories", value: stats?.total ?? 0 },
@@ -47,11 +50,11 @@ export function Memory() {
 
       <div className="record" style={{ marginTop: 14 }}>
         <div className="record__head">
-          <span className="record__title">Remember something</span>
+          <span className="record__title">Add a note for all chats</span>
         </div>
         <div className="row">
           <input
-            placeholder="e.g. The user prefers Python for backend work"
+            placeholder="e.g. Our weekly review is on Friday"
             value={draft}
             onChange={(event) => setDraft(event.target.value)}
             style={{ maxWidth: 520 }}
@@ -66,7 +69,7 @@ export function Memory() {
       </div>
 
       <h2>Retrieval audit</h2>
-      <p className="subtle">What would be recalled for a query, and why (similarity / recency / importance / task).</p>
+      <p className="subtle">Check which general memories match a query. Chat preferences are shown separately above.</p>
       <div className="row">
         <input
           placeholder="Query"
@@ -128,6 +131,7 @@ export function Memory() {
             meta={
               <>
                 <span>{memory.type}</span>
+                <span>Source: {memory.source}</span>
                 <span>importance {memory.importance.toFixed(2)}</span>
                 <span>{new Date(memory.created_at).toLocaleString()}</span>
               </>
@@ -135,7 +139,7 @@ export function Memory() {
             actions={
               <button
                 className="ghost"
-                onClick={() => void api.forget(memory.id).then(load)}
+                onClick={() => void api.forget(memory.id).then(() => { setHits([]); return load(); })}
               >
                 Forget
               </button>

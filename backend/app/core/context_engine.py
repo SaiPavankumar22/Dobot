@@ -243,6 +243,14 @@ class ContextEngine:
         except Exception as exc:  # noqa: BLE001 - retrieval failure must not block a request
             logger.warning("memory retrieval failed (%s)", exc)
 
+        # Do not infer project membership from messages, attachments or screen text.
+        if request.conversation_id:
+            try:
+                pinned = await self.memory.preferences.recall(request.conversation_id, mark_used=True)
+                memories = pinned + memories
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("preference lookup failed (%s)", exc)
+
         open_tasks: list[dict[str, Any]] = []
         for doc in await self.store.all("tasks", limit=200):
             status = str(doc.get("status", ""))
