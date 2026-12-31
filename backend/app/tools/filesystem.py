@@ -8,11 +8,14 @@ deletes are HIGH risk and always go through approval.
 from __future__ import annotations
 
 import hashlib
+import os
 import time
+import uuid
 from collections import Counter
 from pathlib import Path
 from typing import Any
 
+from app.logging_setup import get_logger
 from app.schemas import (
     CheckResult,
     ExecutionResult,
@@ -231,28 +234,46 @@ class FsWriteTool(Tool):
             path = await ctx.sandbox.check_path(raw, write=True)
         except Exception as exc:  # noqa: BLE001
             return self.fail(self.name, str(exc), started)
-        if path.exists() and not overwrite:
-            return self.fail(
-                self.name,
-                f"{path} already exists; pass overwrite=true to replace it",
-                started,
-            )
-        existed_before = path.exists()
         try:
             if params.get("create_parents", True):
                 path.parent.mkdir(parents=True, exist_ok=True)
             payload = content.encode("utf-8")
-            path.write_bytes(payload)
+            # Only an exclusive create proves this tool owns a new file.
+            try:
+                stream = path.open("xb")
+                created = True
+            except FileExistsError:
+                if not overwrite:
+                    return self.fail(self.name, f"{path} already exists; pass overwrite=true to replace it", started)
+                stream = path.open("wb")
+                created = False
+            with stream:
+                stream.write(payload)
+                stream.flush()
+                identity = os.fstat(stream.fileno())
         except OSError as exc:
             return self.fail(self.name, f"write failed: {exc}", started)
+        output = {
+            "path": str(path),
+            "bytes": len(payload),
+            "sha256": _hash_bytes(payload),
+            "replaced_existing": not created,
+        }
+        if ctx.task_id and ctx.store is not None:
+            # Keep authoritative provenance separate from model-supplied plan fields.
+            output_id = uuid.uuid4().hex
+            try:
+                await ctx.store.insert("file_outputs", {
+                    **output, "id": output_id, "task_id": ctx.task_id,
+                    "device": identity.st_dev, "inode": identity.st_ino,
+                    "mtime_ns": path.stat().st_mtime_ns,
+                })
+                output["output_id"] = output_id
+            except Exception:  # Do not retry a completed write if recording failed.
+                get_logger(__name__).warning("File saved without output controls", exc_info=True)
         return self.ok(
             self.name,
-            {
-                "path": str(path),
-                "bytes": len(content.encode("utf-8")),
-                "sha256": _hash_bytes(content.encode("utf-8")),
-                "replaced_existing": existed_before,
-            },
+            output,
             started,
             side_effects=[str(path)],
         )

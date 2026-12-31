@@ -26,6 +26,7 @@ from app.api import (
     chat,
     conversations,
     memory,
+    outputs,
     research,
     screen,
     security,
@@ -124,6 +125,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         screen.router,
         research.router,
         tasks.router,
+        outputs.router,
         conversations.router,
         auth.router,
         automations.router,
@@ -380,7 +382,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "in_progress": [
                     {"id": doc.get("id"), "title": doc.get("title"), "progress": doc.get("progress", 0)}
                     for doc in tasks_docs
-                    if str(doc.get("status")) in {"IN_PROGRESS", "PLANNING", "WAITING_APPROVAL"}
+                    if str(doc.get("status")) in {"IN_PROGRESS", "PLANNING", "VERIFYING", "RETRYING"}
                 ][:5],
             },
             "automations": {"total": len(automations), "active": sum(1 for a in automations if a.status == "active")},
