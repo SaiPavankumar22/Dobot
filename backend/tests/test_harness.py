@@ -102,3 +102,16 @@ async def test_tool_failure_passes_through_unchanged() -> None:
         result = await run_harness(_step(), tool, _ctx(Settings(langgraph_enabled=enabled)))
         assert result.ok is False
         assert result.error == "disk on fire"
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_preserves_evidence_across_engines(settings, enabled):
+    settings.langgraph_enabled = enabled
+    expected = ExecutionResult(ok=True, tool="probe", output={"created": True},
+                               side_effects=["report.csv"], raw_output="recorded")
+
+    class Writer(_ProbeTool):
+        async def run(self, params, ctx):
+            return expected
+
+    assert await run_harness(_step(), Writer(), _ctx(settings)) == expected

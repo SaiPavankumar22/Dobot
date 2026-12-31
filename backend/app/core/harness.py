@@ -41,10 +41,7 @@ class HarnessState(TypedDict, total=False):
 
     tool: str
     refused: str
-    ok: bool
-    error: str
-    output: Any
-    duration_ms: int
+    result: ExecutionResult
 
 
 def langgraph_available() -> bool:
@@ -106,13 +103,8 @@ async def _run_via_langgraph(step: Any, tool: Tool, ctx: ToolContext) -> Executi
         return {"refused": refusal} if refusal else {}
 
     async def execute(state: HarnessState) -> dict[str, Any]:
-        result = await tool.run(step.action.params, ctx)
-        return {
-            "ok": bool(result.ok),
-            "error": result.error or "",
-            "output": result.output,
-            "duration_ms": int(result.duration_ms or 0),
-        }
+        # Keep the whole record, including evidence and reported side effects.
+        return {"result": await tool.run(step.action.params, ctx)}
 
     async def finalise(state: HarnessState) -> dict[str, Any]:
         # Outcome normalisation lives in the graph so the whole run is visible in one place. Rich
@@ -140,10 +132,4 @@ async def _run_via_langgraph(step: Any, tool: Tool, ctx: ToolContext) -> Executi
 
     if final.get("refused"):
         return _refused(step, final["refused"])
-    return ExecutionResult(
-        ok=bool(final.get("ok")),
-        tool=step.action.tool,
-        error=final.get("error") or None,
-        output=final.get("output"),
-        duration_ms=final.get("duration_ms") or 0,
-    )
+    return final["result"]
