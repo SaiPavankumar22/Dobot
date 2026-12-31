@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useState } from "react";
 import { Record, Stats, Toolbar } from "../components/PageBits";
 import { api, ApiError } from "../services/api";
+import { RoutineComposer } from "./RoutineComposer";
 import type { AutomationRecord } from "../types";
 
 const PRESETS = [
-  { label: "Every Friday at 6 PM", cron: "0 18 * * 5" },
+  { label: "Every Friday at 6 PM", cron: "0 18 * * fri" },
   { label: "Every morning at 8 AM", cron: "0 8 * * *" },
   { label: "Every hour", cron: "0 * * * *" },
-  { label: "Weekdays at 9 AM", cron: "0 9 * * 1-5" },
+  { label: "Weekdays at 9 AM", cron: "0 9 * * mon-fri" },
 ];
 
 type Filter = "all" | "active" | "paused";
@@ -21,7 +22,7 @@ const FILTERS = [
 export function Automations() {
   const [automations, setAutomations] = useState<AutomationRecord[]>([]);
   const [name, setName] = useState("");
-  const [schedule, setSchedule] = useState("0 18 * * 5");
+  const [schedule, setSchedule] = useState("0 18 * * fri");
   const [task, setTask] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
@@ -44,11 +45,11 @@ export function Automations() {
     const upcoming = active
       .map((item) => item.next_run_at)
       .filter((value): value is string => Boolean(value))
-      .sort()[0];
+      .sort((a, b) => Date.parse(a) - Date.parse(b))[0];
     return {
       total: automations.length,
       active: active.length,
-      paused: automations.length - active.length,
+      paused: automations.filter((item) => item.status === "paused").length,
       next: upcoming ? new Date(upcoming).toLocaleString() : "—",
     };
   }, [automations]);
@@ -57,7 +58,7 @@ export function Automations() {
     const needle = query.trim().toLowerCase();
     return automations.filter((item) => {
       if (filter === "active" && item.status !== "active") return false;
-      if (filter === "paused" && item.status === "active") return false;
+      if (filter === "paused" && item.status !== "paused") return false;
       if (!needle) return true;
       return `${item.name} ${item.prompt} ${item.schedule}`.toLowerCase().includes(needle);
     });
@@ -66,78 +67,79 @@ export function Automations() {
   return (
     <>
       <h1>Automations</h1>
-      <p className="subtle">
-        Scheduled work runs through the same pipeline as a chat request: same context, same decision
-        engine, same approvals, same verification.
-      </p>
+      <p className="subtle">Choose what to repeat and when. Dobot checks permissions on every run.</p>
 
-      <Stats
+      {stats.total > 0 && <Stats
         items={[
           { label: "Automations", value: stats.total },
           { label: "Active", value: stats.active, tone: stats.active ? "ok" : undefined },
           { label: "Paused", value: stats.paused },
           { label: "Next run", value: stats.next, hint: "earliest scheduled" },
         ]}
-      />
+      />}
 
-      <div className="record" style={{ marginTop: 14 }}>
-        <div className="record__head">
-          <span className="record__title">New automation</span>
-        </div>
-        <div className="row">
-          <input
-            placeholder="Name, e.g. Weekly AI research"
-            value={name}
-            onChange={(event) => setName(event.target.value)}
-            style={{ maxWidth: 260 }}
+      <RoutineComposer onSaved={load} />
+      <details className="routine__scratch">
+        <summary>Start from scratch with a custom schedule</summary>
+        <div className="record" style={{ marginTop: 14 }}>
+          <div className="record__head">
+            <span className="record__title">New automation</span>
+          </div>
+          <div className="row">
+            <input
+              placeholder="Name, e.g. Weekly AI research"
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+              style={{ maxWidth: 260 }}
+            />
+            <input
+              placeholder="Cron (0 18 * * fri)"
+              value={schedule}
+              onChange={(event) => setSchedule(event.target.value)}
+              style={{ maxWidth: 180 }}
+              className="mono"
+            />
+          </div>
+          <div className="chip-row">
+            {PRESETS.map((preset) => (
+              <button key={preset.cron} className="chip" onClick={() => setSchedule(preset.cron)}>
+                {preset.label}
+              </button>
+            ))}
+          </div>
+          <textarea
+            placeholder="What should Dobot do each time? e.g. Research new AI agent releases and summarise them."
+            value={task}
+            onChange={(event) => setTask(event.target.value)}
+            rows={2}
           />
-          <input
-            placeholder="Cron (0 18 * * 5)"
-            value={schedule}
-            onChange={(event) => setSchedule(event.target.value)}
-            style={{ maxWidth: 180 }}
-            className="mono"
-          />
-        </div>
-        <div className="chip-row">
-          {PRESETS.map((preset) => (
-            <button key={preset.cron} className="chip" onClick={() => setSchedule(preset.cron)}>
-              {preset.label}
+          <div className="row">
+            <button
+              className="primary"
+              disabled={!name.trim() || !task.trim()}
+              onClick={async () => {
+                setError(null);
+                try {
+                  await api.createAutomation({ name: name.trim(), schedule, task: task.trim() });
+                  setName("");
+                  setTask("");
+                  await load();
+                } catch (createError) {
+                  setError(
+                    createError instanceof ApiError ? createError.message : String(createError),
+                  );
+                }
+              }}
+            >
+              Create automation
             </button>
-          ))}
+          </div>
         </div>
-        <textarea
-          placeholder="What should Dobot do each time? e.g. Research new AI agent releases and summarise them."
-          value={task}
-          onChange={(event) => setTask(event.target.value)}
-          rows={2}
-        />
-        <div className="row">
-          <button
-            className="primary"
-            disabled={!name.trim() || !task.trim()}
-            onClick={async () => {
-              setError(null);
-              try {
-                await api.createAutomation({ name: name.trim(), schedule, task: task.trim() });
-                setName("");
-                setTask("");
-                await load();
-              } catch (createError) {
-                setError(
-                  createError instanceof ApiError ? createError.message : String(createError),
-                );
-              }
-            }}
-          >
-            Create automation
-          </button>
-        </div>
-      </div>
+      </details>
 
       {error && <div className="notice notice--danger">{error}</div>}
 
-      <Toolbar
+      {automations.length > 0 && <Toolbar
         query={query}
         onQuery={setQuery}
         placeholder="Search name, task or schedule…"
@@ -149,9 +151,7 @@ export function Automations() {
             ? `${automations.length} scheduled`
             : `${visible.length} of ${automations.length}`
         }
-      />
-
-      {automations.length === 0 && <div className="notice">Nothing scheduled yet.</div>}
+      />}
       {automations.length > 0 && visible.length === 0 && (
         <div className="notice">Nothing matches this filter.</div>
       )}
@@ -184,22 +184,27 @@ export function Automations() {
             body={automation.prompt.slice(0, 220)}
             actions={
               <>
-                <button onClick={() => void api.runAutomation(automation.id)}>Run now</button>
-                <button
-                  onClick={() =>
-                    void api
-                      .setAutomationStatus(
-                        automation.id,
-                        automation.status === "active" ? "paused" : "active",
-                      )
-                      .then(load)
-                  }
-                >
-                  {automation.status === "active" ? "Pause" : "Resume"}
-                </button>
+                {automation.status === "active" && (
+                  <button onClick={() => void api.runAutomation(automation.id).catch((e) => setError(String(e)))}>
+                    Run now
+                  </button>
+                )}
+                {automation.status !== "completed" && (
+                  <button
+                    onClick={() => {
+                      setError(null);
+                      void api
+                        .setAutomationStatus(automation.id, automation.status === "active" ? "paused" : "active")
+                        .then(load)
+                        .catch((e) => setError(String(e)));
+                    }}
+                  >
+                    {automation.status === "active" ? "Pause" : "Resume"}
+                  </button>
+                )}
                 <button
                   className="ghost"
-                  onClick={() => void api.deleteAutomation(automation.id).then(load)}
+                  onClick={() => void api.deleteAutomation(automation.id).then(load).catch((e) => setError(String(e)))}
                 >
                   Delete
                 </button>

@@ -10,9 +10,11 @@ from __future__ import annotations
 import asyncio
 import re
 from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from apscheduler.executors.asyncio import AsyncIOExecutor
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.date import DateTrigger
@@ -24,6 +26,7 @@ from app.core.schedules import (  # noqa: F401 - re-exported: callers import it 
     parse_schedule,
     validate_cron,
 )
+from app.core.workflow_contract import WorkflowContract, claim_occurrence, render_prompt, reviewed_workflow
 from app.events import EventBus, EventType, get_event_bus
 from app.logging_setup import get_logger
 from app.memory.store import RecordStore
@@ -39,6 +42,7 @@ def _current_user() -> str:
     from app.core.tenancy import current_user_id
 
     return current_user_id.get() or "local"
+
 
 _DURATION = re.compile(r"^(\d+)\s*(s|sec|secs|seconds|m|min|mins|minutes|h|hr|hrs|hours|d|day|days)$", re.I)
 #: One-shot catch-up window while restoring (Hermes clamps its grace to 2 minutes – 2 hours).
@@ -71,7 +75,13 @@ def parse_when(value: str, *, now: datetime | None = None) -> datetime:
 
     lowered = text.lower()
     time_match = re.search(r"(\d{1,2})(?::(\d{2}))?\s*(am|pm)?", lowered)
-    if any(word in lowered for word in ("tomorrow", "tonight", "at ", "am", "pm", "morning", "evening", "noon")) and time_match:
+    if (
+        any(
+            word in lowered
+            for word in ("tomorrow", "tonight", "at ", "am", "pm", "morning", "evening", "noon")
+        )
+        and time_match
+    ):
         hour = int(time_match.group(1))
         minute = int(time_match.group(2) or 0)
         meridiem = time_match.group(3)
@@ -97,6 +107,20 @@ def parse_when(value: str, *, now: datetime | None = None) -> datetime:
     return parsed.replace(tzinfo=None) if parsed.tzinfo else parsed
 
 
+_due: ContextVar[datetime | None] = ContextVar("scheduled_occurrence", default=None)
+
+
+class OccurrenceExecutor(AsyncIOExecutor):
+    """Pass APScheduler's coalesced due instant into the asyncio task, not wall-clock time."""
+
+    def submit_job(self, job: Any, run_times: list[datetime]) -> None:
+        token = _due.set(run_times[-1])
+        try:
+            super().submit_job(job, run_times)
+        finally:
+            _due.reset(token)
+
+
 class Scheduler:
     def __init__(
         self,
@@ -110,8 +134,9 @@ class Scheduler:
         self.store = store
         self.runner = runner
         self.bus = bus or get_event_bus()
-        self._scheduler = AsyncIOScheduler(timezone="UTC")
+        self._scheduler = AsyncIOScheduler(timezone="UTC", executors={"default": OccurrenceExecutor()})
         self._running: set[str] = set()
+        self._review_lock = asyncio.Lock()
 
     # ------------------------------------------------------------------ lifecycle
 
@@ -140,7 +165,7 @@ class Scheduler:
                     record.id,
                     missed.isoformat(),
                 )
-                asyncio.create_task(self._fire(record.id, record.prompt))
+                asyncio.create_task(self._fire(record.id, record.prompt, missed))
         if count:
             logger.info("restored %d scheduled job(s)", count)
         return count
@@ -152,7 +177,13 @@ class Scheduler:
     # ------------------------------------------------------------------ create
 
     async def create_automation(
-        self, *, name: str, schedule: str, prompt: str, kind: AutomationKind = AutomationKind.CRON
+        self,
+        *,
+        name: str,
+        schedule: str,
+        prompt: str,
+        kind: AutomationKind = AutomationKind.CRON,
+        workflow: WorkflowContract | None = None,
     ) -> AutomationRecord:
         if kind is AutomationKind.REMINDER:
             fire_at = parse_when(schedule)
@@ -180,6 +211,18 @@ class Scheduler:
                 status="active",
                 user_id=_current_user(),
             )
+        if workflow is not None:
+            # A retried confirmation (e.g. after a lost HTTP response) is not a second job.
+            record.id = f"auto_routine_{workflow.idempotency_key}"
+            async with self._review_lock:
+                existing = await self.get(record.id)
+                if existing is not None:
+                    if existing.status != "active":
+                        raise ValueError("This routine is paused. Resume it from the list instead.")
+                    return existing
+                self._schedule_record(record)
+                await self._persist(record, workflow)
+                return record
         self._schedule_record(record)
         await self._persist(record)
         return record
@@ -198,7 +241,7 @@ class Scheduler:
         self._scheduler.add_job(
             self._fire,
             trigger=DateTrigger(run_date=fire_at),
-            args=[record.id, text],
+            args=[record.id, record.prompt],
             id=record.id,
             replace_existing=True,
         )
@@ -217,7 +260,9 @@ class Scheduler:
             if parsed.kind == "cron":
                 trigger = CronTrigger.from_crontab(parsed.cron)
             elif parsed.kind == "interval":
-                trigger = IntervalTrigger(minutes=parsed.minutes)
+                trigger = IntervalTrigger(
+                    minutes=parsed.minutes, start_date=record.created_at + timedelta(minutes=parsed.minutes)
+                )
             else:
                 trigger = DateTrigger(run_date=parsed.run_at)
         self._scheduler.add_job(
@@ -237,9 +282,7 @@ class Scheduler:
         except ValueError:
             return False
 
-    def _missed_run(
-        self, record: AutomationRecord, *, now: datetime | None = None
-    ) -> datetime | None:
+    def _missed_run(self, record: AutomationRecord, *, now: datetime | None = None) -> datetime | None:
         """The newest run Dobot slept through — but only when it is still fresh enough to fire.
 
         Fresh means inside the catch-up grace window: half a period, clamped to 2 minutes – 2 hours
@@ -260,7 +303,7 @@ class Scheduler:
             if target is None:
                 return None
             if target.tzinfo is None:
-                target = target.replace(tzinfo=now.tzinfo)
+                target = DateTrigger(run_date=target).run_date
             lateness = (now - target).total_seconds()
             return target if 0 < lateness <= _ONESHOT_GRACE_SECONDS else None
 
@@ -294,27 +337,96 @@ class Scheduler:
 
     # ------------------------------------------------------------------ firing
 
-    async def _fire(self, automation_id: str, prompt: str) -> None:
+    async def _fire(
+        self,
+        automation_id: str,
+        prompt: str,
+        occurrence: datetime | None = None,
+        *,
+        manual: bool = False,
+    ) -> None:
+        from app.core.tenancy import as_user, user_key_overrides
+
         if automation_id in self._running:
-            logger.info("automation %s is already running; skipping overlap", automation_id)
             return
         self._running.add(automation_id)
-        # Multi-user: the job fires outside any request, so re-enter the owner's scope —
-        # their memory, approvals and tools, never "nobody's". Single-user: user_id is
-        # "local", and as_user("local") still isolates nothing because scoping is keyed
-        # on a non-empty id that no request ever sets in single-user mode.
+        token = user_key_overrides.set(None)
+        try:
+            # A scheduler callback can inherit the context of the last request that woke it.
+            with as_user(""):
+                await self._dispatch(automation_id, prompt, occurrence or _due.get(), manual)
+        finally:
+            user_key_overrides.reset(token)
+            self._running.discard(automation_id)
+
+    def _scope_valid(self, record: AutomationRecord, workflow: dict[str, Any] | None) -> bool:
+        if workflow is None:
+            return not record.id.startswith("auto_routine_")
+        try:
+            metadata = workflow["metadata"]
+            expected = reviewed_workflow(
+                owner=record.user_id,
+                name=record.name,
+                schedule=record.schedule,
+                prompt=record.prompt,
+                source_id=metadata["source_id"],
+                folder=metadata["folder"],
+                allowed_paths=self.settings.allowed_paths,
+            )
+            return workflow == expected.as_dict() and record.id == f"auto_routine_{expected.idempotency_key}"
+        except (KeyError, TypeError, ValueError, RuntimeError):
+            return False
+
+    async def _dispatch(
+        self,
+        automation_id: str,
+        prompt: str,
+        occurrence: datetime | None,
+        manual: bool,
+    ) -> None:
         from app.core.tenancy import as_user
 
-        record = await self.get(automation_id)
-        owner = (record.user_id if record else "") or ""
-        owner = "" if owner == "local" else owner
+        doc = await self.store.get("automations", automation_id)
+        if not doc or doc.get("status") != "active":
+            return
+        record = AutomationRecord.model_validate(doc)
+        workflow = doc.get("workflow")
+        if not self._scope_valid(record, workflow):
+            await self.set_status(automation_id, "paused")
+            with as_user("" if record.user_id == "local" else record.user_id):
+                await self.bus.emit(
+                    EventType.FAILED,
+                    message="Routine paused. Review the instructions and folder again.",
+                    automation_id=automation_id,
+                )
+            return
+        if record.prompt != prompt:
+            return  # stale callback
+        if occurrence is None:
+            occurrence = datetime.now().astimezone()
+            if not manual:
+                occurrence = occurrence.replace(second=0, microsecond=0)
+        if not manual and not await claim_occurrence(
+            self.settings.data_dir,
+            record.user_id,
+            record.id,
+            workflow["version"] if workflow else 1,
+            occurrence,
+        ):
+            return
+        if workflow:
+            prompt = render_prompt(record.prompt, workflow, occurrence)
+        latest = await self.store.get("automations", automation_id)
+        if latest != doc:
+            return  # paused, replaced or deleted while claiming
+        owner = "" if record.user_id == "local" else record.user_id
         try:
             with as_user(owner):
                 # Emitted inside the owner's scope so the event is stamped theirs —
                 # subscribers only ever see their own automation runs.
                 await self.bus.emit(
                     EventType.AUTOMATION_RUN,
-                    message=f"Scheduled task started: {(record.name if record else prompt)[:80]}",
+                    message=f"Scheduled task started: {record.name[:80]}",
                     automation_id=automation_id,
                     prompt=prompt,
                 )
@@ -328,7 +440,6 @@ class Scheduler:
                     automation_id=automation_id,
                 )
         finally:
-            self._running.discard(automation_id)
             with as_user(owner):
                 await self._touch(automation_id)
 
@@ -351,7 +462,9 @@ class Scheduler:
         job = self._scheduler.get_job(automation_id)
         if job is None or job.next_run_time is None:
             return None
-        return job.next_run_time    # ------------------------------------------------------------------ queries
+        return job.next_run_time
+
+    # ------------------------------------------------------------------ queries
     def _visible(self, record: AutomationRecord) -> bool:
         """Owner filter for API reads.
 
@@ -366,11 +479,14 @@ class Scheduler:
             return True
         return record.user_id == uid or record.user_id == "local"
 
-    async def _persist(self, record: AutomationRecord) -> None:
+    async def _persist(self, record: AutomationRecord, workflow: WorkflowContract | None = None) -> None:
         next_run = self.next_run_at(record.id)
         if next_run:
             record.next_run_at = next_run
-        await self.store.insert("automations", record.model_dump(mode="json"))
+        doc = record.model_dump(mode="json")
+        if workflow:
+            doc["workflow"] = workflow.as_dict()
+        await self.store.insert("automations", doc)
 
     async def get(self, automation_id: str) -> AutomationRecord | None:
         doc = await self.store.get("automations", automation_id)
@@ -410,8 +526,21 @@ class Scheduler:
             if job is not None:
                 self._scheduler.remove_job(automation_id)
         else:
+            doc = await self.store.get("automations", automation_id)
+            if not doc or not self._scope_valid(record, doc.get("workflow")):
+                raise ValueError(
+                    "The reviewed folder or instructions changed. Create a new routine to review them."
+                )
             self._schedule_record(record)
-        await self.store.update("automations", automation_id, {"status": status})
+        next_run = self.next_run_at(automation_id)
+        await self.store.update(
+            "automations",
+            automation_id,
+            {
+                "status": status,
+                "next_run_at": next_run.isoformat() if next_run else None,
+            },
+        )
         return await self.get(automation_id)
 
     async def delete(self, automation_id: str) -> bool:
@@ -426,7 +555,9 @@ class Scheduler:
         record = await self.get(automation_id)
         if record is None:
             raise KeyError(automation_id)
-        asyncio.create_task(self._fire(automation_id, record.prompt))
+        if record.status != "active":
+            raise ValueError("Resume the schedule before running it.")
+        asyncio.create_task(self._fire(automation_id, record.prompt, manual=True))
 
     def jobs_summary(self) -> list[dict[str, Any]]:
         return [
