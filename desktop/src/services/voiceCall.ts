@@ -14,6 +14,7 @@
 // deliberately runs raw): during a call the speaker is saying words into the same room the mic is
 // listening to, and without AEC Dobot would hear itself and interrupt itself forever.
 
+import { signalMicrophone } from "./microphoneSignal";
 import { getBaseUrl, getBearerToken } from "./api";
 
 export type CallPhase = "connecting" | "loading" | "listening" | "thinking" | "speaking" | "ended";
@@ -59,6 +60,7 @@ export class VoiceCall {
   private ws: WebSocket | null = null;
   private context: AudioContext | null = null;
   private stream: MediaStream | null = null;
+  private clearSignal?: () => void;
   private processor: ScriptProcessorNode | null = null;
   /** Playback volume — the only thing between "speaking" and the speakers. */
   private voice: GainNode | null = null;
@@ -73,7 +75,10 @@ export class VoiceCall {
   constructor(private callbacks: CallCallbacks) {}
 
   async start(): Promise<void> {
-    if (this.started) return;
+    // StrictMode can mount and immediately dispose the call view. Do not open a socket
+    // or report an ended call to the replacement view during that first mount.
+    await Promise.resolve();
+    if (this.started || this.stopped) return;
     this.started = true;
 
     let url = getBaseUrl().replace(/^http/, "ws") + "/voice/call";
@@ -87,6 +92,7 @@ export class VoiceCall {
       return;
     }
     this.ws.onmessage = (raw) => {
+      if (this.stopped) return;
       try {
         this.dispatch(JSON.parse(raw.data));
       } catch {
@@ -104,7 +110,8 @@ export class VoiceCall {
       this.context = new AudioContext();
       // WebView2 may create a suspended context until the originating click is acknowledged.
       await this.context.resume();
-      this.stream = await navigator.mediaDevices.getUserMedia({
+      if (this.stopped) return;
+      const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           channelCount: 1,
           echoCancellation: true,
@@ -112,7 +119,13 @@ export class VoiceCall {
           autoGainControl: true,
         },
       });
-      const source = this.context.createMediaStreamSource(this.stream);
+      if (this.stopped) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      this.stream = stream;
+      this.setMuted(this.muted);
+      const source = this.context.createMediaStreamSource(stream);
       this.processor = this.context.createScriptProcessor(4096, 1, 1);
       this.processor.onaudioprocess = (event) => this.onCapture(event.inputBuffer.getChannelData(0));
       // A ScriptProcessor only runs while it is connected; routing it through a muted gain keeps
@@ -125,6 +138,7 @@ export class VoiceCall {
       this.voice = this.context.createGain();
       this.voice.connect(this.context.destination);
     } catch (error) {
+      if (this.stopped) return;
       const message = error instanceof Error ? error.message : String(error);
       this.callbacks.onError(
         message.toLowerCase().includes("permission")
@@ -243,6 +257,9 @@ export class VoiceCall {
 
   setMuted(muted: boolean): void {
     this.muted = muted;
+    this.stream?.getAudioTracks().forEach((track) => { track.enabled = !muted; });
+    this.clearSignal?.();
+    this.clearSignal = this.stream && !muted ? signalMicrophone(this.stream) : undefined;
   }
 
   setVolume(volume: number): void {
@@ -264,6 +281,7 @@ export class VoiceCall {
   private finish(reason: string): void {
     if (this.stopped) return;
     this.stopped = true;
+    if (!this.started) return;
     this.stopPlayback();
     try {
       this.ws?.close();
@@ -275,6 +293,8 @@ export class VoiceCall {
     this.processor = null;
     this.stream?.getTracks().forEach((track) => track.stop());
     this.stream = null;
+    this.clearSignal?.();
+    this.clearSignal = undefined;
     void this.context?.close().catch(() => undefined);
     this.context = null;
     this.callbacks.onPhase("ended");

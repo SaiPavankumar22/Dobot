@@ -1,7 +1,7 @@
-// Voice input: capture the microphone, transcribe locally via the backend.
+// Voice input: capture the microphone, transcribe through the backend.
 //
-// The audio goes to Dobot's own /voice/transcribe endpoint (Whisper small via faster-whisper,
-// running in the backend process) — nothing leaves the machine. The hook is shared by the chat
+// Audio goes to /voice/transcribe. Provider selection is governed by the backend's speech
+// permission and configuration. The hook is shared by the chat
 // composer and the dot panel so both surfaces behave identically.
 //
 // Two decisions worth their comments: the microphone is asked for raw (no echo cancellation, no
@@ -10,6 +10,7 @@
 // rather than sent to the model to be turned into nonsense.
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { signalMicrophone } from "./microphoneSignal";
 import { authHeader, getBaseUrl } from "./api";
 
 export type TranscribeStatus = {
@@ -53,7 +54,7 @@ export async function transcribeStatus(): Promise<TranscribeStatus> {
   }
 }
 
-export async function transcribeAudio(blob: Blob): Promise<{ text: string; error?: string }> {
+export async function transcribeAudio(blob: Blob, controller = new AbortController()): Promise<{ text: string; error?: string }> {
   const form = new FormData();
   const extension = blob.type.includes("webm")
     ? "webm"
@@ -64,7 +65,6 @@ export async function transcribeAudio(blob: Blob): Promise<{ text: string; error
         : "wav";
   form.append("file", blob, `recording.${extension}`);
   let response: Response;
-  const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), TRANSCRIBE_TIMEOUT_MS);
   try {
     response = await fetch(`${getBaseUrl()}/voice/transcribe`, {
@@ -117,6 +117,7 @@ export type VoiceInputState = {
   error: string;
   /** How loud it is now, 0 to 1, and the last few — for the waveform in the composer. */
   levels: number[];
+  isActive: () => boolean;
   start: () => Promise<void>;
   stop: () => void;
   /** Abandon the recording without transcribing — Esc, or the shell saying stop after a cancel. */
@@ -139,10 +140,14 @@ export function useVoiceInput(onText: (text: string) => void, onEnd?: () => void
   const [levels, setLevels] = useState<number[]>(() => Array(BARS).fill(0));
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const clearSignal = useRef<(() => void) | null>(null);
   const contextRef = useRef<AudioContext | null>(null);
   const levelTimerRef = useRef<number | null>(null);
-  const startedAtRef = useRef(0);
-  const discardRef = useRef(false);
+  // Identity spans the permission prompt, recorder callbacks and transcription. A stale
+  // callback must never touch the tracks, draft or hotkey state of a later session.
+  const sessionRef = useRef<AbortController | null>(null);
+  const pendingRef = useRef(false);
+  const isActive = useCallback(() => sessionRef.current !== null, []);
   // The recorder's callbacks fire long after start() returned; they must see the latest handlers,
   // not the ones that happened to be mounted when the recording began.
   const onTextRef = useRef(onText);
@@ -153,6 +158,8 @@ export function useVoiceInput(onText: (text: string) => void, onEnd?: () => void
   const cleanup = useCallback(() => {
     streamRef.current?.getTracks().forEach((track) => track.stop());
     streamRef.current = null;
+    clearSignal.current?.();
+    clearSignal.current = null;
     recorderRef.current = null;
     if (levelTimerRef.current !== null) {
       window.clearInterval(levelTimerRef.current);
@@ -165,17 +172,25 @@ export function useVoiceInput(onText: (text: string) => void, onEnd?: () => void
   }, []);
 
   const finish = useCallback(() => {
+    pendingRef.current = false;
+    sessionRef.current = null;
     onEndRef.current?.();
   }, []);
 
   const start = useCallback(async () => {
+    if (sessionRef.current) return;
+    const session = new AbortController();
+    sessionRef.current = session;
     setError("");
-    if (recorderRef.current) return;
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
       setError("This environment has no microphone access. Use the desktop app or a secure browser context.");
+      finish();
       return;
     }
     try {
+      // Allow Escape/stop to cancel even while the permission prompt is pending.
+      pendingRef.current = true;
+      setPhase("recording");
       // Raw audio: Whisper was trained on what microphones actually hear, not on what a browser
       // thinks a clean voice looks like. (Perry's pet and OpenWhispr record this way too.)
       const stream = await navigator.mediaDevices.getUserMedia({
@@ -186,7 +201,13 @@ export function useVoiceInput(onText: (text: string) => void, onEnd?: () => void
           autoGainControl: false,
         },
       });
+      if (sessionRef.current !== session) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      pendingRef.current = false;
       streamRef.current = stream;
+      const startedAt = Date.now();
       const recorder = new MediaRecorder(stream);
       recorderRef.current = recorder;
       const chunks: BlobPart[] = [];
@@ -194,11 +215,11 @@ export function useVoiceInput(onText: (text: string) => void, onEnd?: () => void
         if (event.data.size > 0) chunks.push(event.data);
       };
       recorder.onstop = async () => {
+        if (sessionRef.current !== session) return;
         const mimeType = recorder.mimeType || "audio/webm";
-        const elapsed = Date.now() - startedAtRef.current;
-        const discarded = discardRef.current || elapsed < MIN_RECORDING_MS;
+        const elapsed = Date.now() - startedAt;
         cleanup();
-        if (discarded) {
+        if (elapsed < MIN_RECORDING_MS) {
           setPhase("idle");
           finish();
           return;
@@ -211,7 +232,8 @@ export function useVoiceInput(onText: (text: string) => void, onEnd?: () => void
           return;
         }
         setPhase("processing");
-        const { text, error: transcribeError } = await transcribeAudio(blob);
+        const { text, error: transcribeError } = await transcribeAudio(blob, session);
+        if (sessionRef.current !== session) return;
         setPhase("idle");
         if (transcribeError) {
           setError(transcribeError);
@@ -222,6 +244,7 @@ export function useVoiceInput(onText: (text: string) => void, onEnd?: () => void
         finish();
       };
       recorder.onerror = () => {
+        if (sessionRef.current !== session) return;
         cleanup();
         setPhase("idle");
         setError("Recording failed unexpectedly.");
@@ -242,11 +265,10 @@ export function useVoiceInput(onText: (text: string) => void, onEnd?: () => void
         setLevels((previous) => [...previous.slice(1), level]);
       }, LEVEL_MS);
 
-      discardRef.current = false;
-      startedAtRef.current = Date.now();
       recorder.start(250);
-      setPhase("recording");
+      clearSignal.current = signalMicrophone(stream);
     } catch (exc) {
+      if (sessionRef.current !== session) return;
       cleanup();
       setPhase("idle");
       const message = exc instanceof Error ? exc.message : String(exc);
@@ -259,30 +281,28 @@ export function useVoiceInput(onText: (text: string) => void, onEnd?: () => void
     }
   }, [cleanup, finish]);
 
+  const cancel = useCallback(() => {
+    const session = sessionRef.current;
+    if (!session) return;
+    sessionRef.current = null;
+    session.abort();
+    const recorder = recorderRef.current;
+    if (recorder && recorder.state !== "inactive") recorder.stop();
+    cleanup();
+    setPhase("idle");
+    finish();
+  }, [cleanup, finish]);
+
   const stop = useCallback(() => {
     const recorder = recorderRef.current;
     if (recorder && recorder.state !== "inactive") {
       recorder.stop(); // onstop handles cleanup + transcription
-    } else {
-      cleanup();
-      setPhase("idle");
-      finish();
+    } else if (pendingRef.current) {
+      cancel();
     }
-  }, [cleanup, finish]);
+  }, [cancel]);
 
-  const cancel = useCallback(() => {
-    discardRef.current = true;
-    const recorder = recorderRef.current;
-    if (recorder && recorder.state !== "inactive") {
-      recorder.stop();
-    } else {
-      cleanup();
-      setPhase("idle");
-      finish();
-    }
-  }, [cleanup, finish]);
+  useEffect(() => cancel, [cancel]);
 
-  useEffect(() => cleanup, [cleanup]);
-
-  return { phase, error, levels, start, stop, cancel };
+  return { phase, error, levels, isActive, start, stop, cancel };
 }

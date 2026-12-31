@@ -7,9 +7,10 @@
 // thing.
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { ApprovalCard } from "./ApprovalCard";
 import { CallView } from "./CallView";
-import { IconMic } from "./Icons";
+import { IconChat, IconCrop, IconFile, IconMic } from "./Icons";
 import { PlanView } from "./PlanView";
 import { statusLabel } from "./DobotDot";
 import { native } from "../services/native";
@@ -17,7 +18,10 @@ import { previewDataUrl } from "../services/screen";
 import { useVoiceInput } from "../services/voice";
 import { useDobot } from "../store/dobotStore";
 
-export function ChatPanel() {
+export function ChatPanel({ onDismiss, initialCall = false }: {
+  onDismiss?: () => void;
+  initialCall?: boolean;
+} = {}) {
   const messages = useDobot((state) => state.messages);
   const approvals = useDobot((state) => state.approvals);
   const dotStatus = useDobot((state) => state.dotStatus);
@@ -35,6 +39,7 @@ export function ChatPanel() {
   const setCapturing = useDobot((state) => state.setCapturing);
   const captureActiveWindow = useDobot((state) => state.captureActiveWindow);
   const dotDetail = useDobot((state) => state.dotDetail);
+  const working = useDobot((state) => state.busy) || dotStatus === "THINKING" || dotStatus === "EXECUTING";
 
   const [draft, setDraft] = useState("");
   const [useScreen, setUseScreen] = useState(true);
@@ -44,9 +49,13 @@ export function ChatPanel() {
   // The dialog appearing (the dot's double click, the hotkey) or a snip landing is the user asking
   // to type: put the cursor in the box, whether the window just showed or the picture just arrived.
   useEffect(() => {
-    const focus = () => inputRef.current?.focus();
+    const focus = () => { if (!document.hidden) inputRef.current?.focus(); };
     document.addEventListener("visibilitychange", focus);
-    return () => document.removeEventListener("visibilitychange", focus);
+    window.addEventListener("focus", focus);
+    return () => {
+      document.removeEventListener("visibilitychange", focus);
+      window.removeEventListener("focus", focus);
+    };
   }, []);
   useEffect(() => {
     if (selection) inputRef.current?.focus();
@@ -78,51 +87,103 @@ export function ChatPanel() {
     },
   );
 
-  // The talk chord: the shell owns the key, this window owns the microphone.
-  const { start: startListening, stop: stopListening, cancel: cancelListening } = voice;
-  useEffect(() => {
-    let unlisten: (() => void) | undefined;
-    void native
-      .onVoice((signal) => {
-        if (signal === "start") {
-          hotkeyVoice.current = true;
-          void startListening();
-        } else if (signal === "stop") {
-          stopListening();
-        }
-      })
-      .then((fn) => {
-        unlisten = fn ?? undefined;
-      });
-    return () => unlisten?.();
-  }, [startListening, stopListening]);
+  const { start, stop, cancel, isActive } = voice;
+  const [callMode, setCallMode] = useState(initialCall);
+  const inCall = useRef(initialCall);
+  const ignoreInitialChord = useRef(false);
 
-  // A press can land before this page has finished loading; the shell still holds the session open.
+  const endCall = useCallback(() => {
+    inCall.current = false;
+    setCallMode(false); // CallView's unmount ends the socket and audio graph.
+    void native.setVoiceSurface(false);
+  }, []);
+
+  const stopVoice = useCallback(() => {
+    ignoreInitialChord.current = true;
+    cancel();
+    if (inCall.current) endCall();
+  }, [cancel, endCall]);
+
+  const dismiss = useCallback(() => {
+    stopVoice();
+    if (onDismiss) onDismiss();
+    else void native.hidePanel();
+  }, [onDismiss, stopVoice]);
+
+  // Native windows stay mounted when hidden. Register dismissal before any voice
+  // commands, and retire listeners even when registration outlives this mount.
   useEffect(() => {
-    void native.voiceListening().then((listening) => {
-      if (listening) {
-        hotkeyVoice.current = true;
-        void startListening();
+    let disposed = false;
+    const subscriptions: (() => void)[] = [];
+    const register = (unlisten: (() => void) | null) => {
+      if (!unlisten) return;
+      if (disposed) unlisten();
+      else subscriptions.push(unlisten);
+    };
+    const beginChord = () => {
+      if (inCall.current || isActive()) {
+        // A hotkey must never convert editable dictation into an automatic send.
+        if (!hotkeyVoice.current) void native.voiceDone();
+        return;
       }
+      hotkeyVoice.current = true;
+      void start();
+    };
+    void native.onPanelDismissed(() => {
+      // Do not defer the call's unmount to a later render in a hidden WebView.
+      if (!disposed) flushSync(stopVoice);
+    }).then(register);
+    void native.onStartCall(() => {
+      if (disposed) return;
+      ignoreInitialChord.current = true;
+      cancel();
+      inCall.current = true;
+      setCallMode(true);
+    }).then(register);
+    void native.onVoice((signal) => {
+      if (disposed) return;
+      ignoreInitialChord.current = true;
+      if (signal === "start") beginChord();
+      else if (hotkeyVoice.current) stop();
+    }).then(async (unlisten) => {
+      register(unlisten);
+      // A press can precede page load, but a newer stop/dismiss beats this snapshot.
+      if (disposed || ignoreInitialChord.current) return;
+      const listening = await native.voiceListening();
+      if (!disposed && !ignoreInitialChord.current && listening) beginChord();
     });
-  }, [startListening]);
+    return () => {
+      disposed = true;
+      subscriptions.forEach((unlisten) => unlisten());
+    };
+  }, [start, stop, cancel, isActive, stopVoice]);
 
-  // Esc lets go of the microphone, the way any recorder does.
   useEffect(() => {
-    if (voice.phase !== "recording") return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        cancelListening();
-      }
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.repeat) return;
+      if (capturing && !native.isNative) return; // The screen selector handles Escape.
+      event.preventDefault();
+      if (inCall.current || isActive()) stopVoice();
+      else dismiss();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [voice.phase, cancelListening]);
+  }, [capturing, dismiss, isActive, stopVoice]);
 
   useEffect(() => {
     bodyRef.current?.scrollTo({ top: bodyRef.current.scrollHeight, behavior: "smooth" });
   }, [messages.length, dotStatus]);
+
+  function suggest(text: string) {
+    setDraft((old) => old.trim() ? `${old}\n${text}` : text);
+    inputRef.current?.focus();
+  }
+
+  function snip() {
+    setUseScreen(true);
+    if (native.isNative) void captureScreen();
+    else setCapturing(true);
+  }
 
   async function submit() {
     const text = draft.trim();
@@ -131,30 +192,9 @@ export function ChatPanel() {
     await send(text, { shadow: shadowMode, useSelection: useScreen && Boolean(selection) });
   }
 
-  // The dot menu's Voice option raises this window as the phone: the shell's event switches the
-  // panel into call mode, and End call in the CallView switches it straight back.
-  const [callMode, setCallMode] = useState(false);
-  useEffect(() => {
-    let unlisten: (() => void) | undefined;
-    void native
-      .onStartCall(() => {
-        setCallMode(true);
-        void native.setVoiceSurface(true);
-      })
-      .then((fn) => {
-        unlisten = fn ?? undefined;
-      });
-    return () => unlisten?.();
-  }, []);
-
-  const endCall = useCallback(() => {
-    setCallMode(false);
-    void native.setVoiceSurface(false);
-  }, []);
-
   if (callMode) {
     return (
-    <div className="panel panel--call">
+      <div className="panel panel--call">
         <CallView
           onEnd={endCall}
           onReviewTask={(text) => {
@@ -168,11 +208,9 @@ export function ChatPanel() {
 
   return (
     <div className="panel">
-      <header className="panel__header">
-        <span className="dot__glyph" style={{ fontSize: 14, color: "var(--accent)" }}>
-          ●
-        </span>
-        <span className="panel__title">Dobot</span>
+      <header className="panel__header" data-tauri-drag-region>
+        <img src="/branding/dobot-icon.png" alt="" width={24} height={24} draggable={false} />
+        <span className="panel__title" data-tauri-drag-region>Quick chat</span>
         <span
           className={`chip ${connected ? "chip--ok" : "chip--danger"} chip--detail`}
           title={connected ? (dotDetail ? `${statusLabel(dotStatus)} — ${dotDetail}` : connectionDetail) : connectionDetail}
@@ -183,8 +221,8 @@ export function ChatPanel() {
               : statusLabel(dotStatus)
             : "reconnecting"}
         </span>
-        <span className="panel__spacer" />
-        <button className="ghost" title="Hide the panel" onClick={() => void native.hidePanel()}>
+        <span className="panel__spacer" data-tauri-drag-region />
+        <button className="ghost" aria-label="Hide quick chat" title="Hide quick chat (Esc)" onClick={dismiss}>
           —
         </button>
       </header>
@@ -202,11 +240,24 @@ export function ChatPanel() {
           </>
         )}
 
-        {messages.length === 0 && (
-          <div className="notice">
-            Type a request or use the mic to dictate a draft. To ask about a window, press{" "}
-            <span className="mono">Ctrl+Alt+L</span> and review the capture before sending.
-          </div>
+        {!messages.length && !approvals.length && !lastError && (
+          <section className="quick-start">
+            <h2>{selection ? "Ask about this selection" : "What are you working on?"}</h2>
+            <p>{selection ? "Review the image below before sending." : "Pick a starting point, then edit your request."}</p>
+            {[
+              { Icon: IconCrop, title: selection ? "Explain this selection" : "Explain part of my screen",
+                text: "Explain this selection in plain language.", screen: true },
+              { Icon: IconFile, title: "Find next steps", text: selection ? "List the actions and deadlines in this selection." : "Find the next steps, owners and deadlines in these notes: " },
+              { Icon: IconChat, title: "Draft a reply", text: selection ? "Draft a concise reply to this selection. Do not send it." : "Draft a concise reply. Do not send it. Here's the context: " },
+            ].map(({ Icon, title, text, screen }) => (
+              <button type="button" key={title} disabled={capturing || voice.phase !== "idle"} onClick={() => {
+                suggest(text);
+                if (screen && !selection) snip();
+              }}>
+                <Icon size={18} /> {title}<span aria-hidden="true">↗</span>
+              </button>
+            ))}
+          </section>
         )}
 
         {messages.map((message) => (
@@ -257,13 +308,7 @@ export function ChatPanel() {
           </button>
           <button
             className={`chip ${selection ? "chip--ok" : ""}`}
-            onClick={() => {
-              if (native.isNative) {
-                void captureScreen();
-              } else {
-                setCapturing(true);
-              }
-            }}
+            onClick={snip}
             disabled={capturing}
           >
             {selection ? "Screen selected" : "Select screen"}
@@ -283,9 +328,9 @@ export function ChatPanel() {
               clear
             </button>
           )}
-          <button className="chip chip--danger" onClick={() => void kill()} title="Stop the active task">
-            STOP
-          </button>
+          {working && <button className="chip chip--danger" onClick={() => void kill()} title="Stop all running tasks">
+            Stop all
+          </button>}
         </div>
 
         {selection?.image && (
