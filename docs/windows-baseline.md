@@ -1,6 +1,6 @@
 # Installed Windows baseline and release gate
 
-**No installed Windows result yet.** This is a manual test protocol, not a compatibility claim. The Linux source checkout passed 11/11 offline HTTP scenarios during development. The source document worker read the generated PDF, DOCX and XLSX with the expected citations. Neither check exercises the installed sidecar, Windows UI, installer or update path. CI runs the offline runner in addition to pytest; it does not sign off Windows releases.
+**No installed Windows result yet.** This is a manual test protocol, not a compatibility claim. The Linux source checkout passed 11/11 offline HTTP scenarios during development. The source document worker read the generated PDF, DOCX and XLSX with the expected citations. Neither check exercises the installed sidecar, Windows UI, installer or update path. CI exercises the offline cases through `tests/test_eval_suite.py` in pytest; it does not sign off Windows releases.
 
 ## Record one configuration at a time
 

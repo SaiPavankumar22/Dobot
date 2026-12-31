@@ -26,7 +26,7 @@ from app.core.graph_state import DobotGraphState
 from app.core.harness import run_harness
 from app.core.killswitch import TaskCancelled, get_kill_switch
 from app.core.next_action import IDEMPOTENT_TOOLS, budget_error, fingerprint, should_refresh, target_stamp
-from app.core.table_followup import propose_table
+from app.core.table_followup import comparison_note, propose_table
 from app.core.task_graph import build_task_graph, new_lifecycle_state, orchestration_engine
 from app.events import EventType
 from app.logging_setup import get_logger
@@ -813,6 +813,13 @@ class Orchestrator:
                         fresh.requires_approval = True
                         fresh.reasons.append("Review this action after the source changed.")
                     state.decisions[future.id] = fresh
+
+            note = comparison_note(plan, step, state.message)
+            if note is not None:
+                # Appending (not inserting) keeps an adjacent approved CSV binding intact.
+                # No cached decision: evaluate the actual body when the step is reached.
+                plan.steps.append(note)
+                task.goal = s.verifier.goal_for(plan.steps, state.message, ctx.workspace_root)
 
             # Plan a calculation only after all cited reads have actually returned.
             # Neither a model nor page text can insert arbitrary tools via this route.

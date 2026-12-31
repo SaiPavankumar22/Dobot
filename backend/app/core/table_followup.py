@@ -111,3 +111,36 @@ async def propose_table(planner, plan: Plan, message: str, task_id: str) -> Plan
         extra_instruction=instruction + json.dumps(sources, ensure_ascii=False),
     )
     return grounded_plan(proposal, sources, message)
+
+
+def comparison_note(plan: Plan, step: PlanStep, message: str) -> PlanStep | None:
+    """An explicitly requested, unaddressed local draft. The usual high-risk gate still applies."""
+    if (
+        step.action.tool != "table_ops"
+        or step.action.params.get("operation") != "rank"
+        or not (step.verification or {}).get("verified")
+        or any(item.action.tool == "message_send" for item in plan.steps)
+        or not re.search(r"\bdraft (?:a |an |the )?(?:short )?(?:note|summary|email)\b", message, re.I)
+        or re.search(r"\b(?:no|not|never|don['’]t|without)\s+(?:a\s+)?draft", message, re.I)
+    ):
+        return None
+    output = (step.result or {}).get("output") or {}
+    rows = output.get("rows")
+    if not rows:
+        return None
+    key = step.action.params.get("key", "id")
+    lines = ["Here are the top results from the comparison:", ""]
+    for row in rows[:3]:
+        name = " ".join(str(row[key]).split())[:100]
+        total = f"{row['calculated_total']} {row.get('currency') or ''}".strip()
+        source = " ".join(str(row["source"]).split())
+        lines.append(f"{row['rank']}. {name}: {total} — {source}")
+    lines.extend(["", output["summary"], "Please check the source details before deciding."])
+    return PlanStep(
+        index=len(plan.steps),
+        action=ActionSpec(
+            tool="message_send",
+            description="Save the comparison as a local draft, without sending",
+            params={"draft_only": True, "subject": "Comparison results", "body": "\n".join(lines)},
+        ),
+    )

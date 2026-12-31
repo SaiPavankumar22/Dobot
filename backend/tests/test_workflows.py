@@ -61,3 +61,59 @@ def test_followup_refuses_unrelated_actions_and_invented_sources():
         assert grounded_plan(Plan(steps=[table, extra]), data, "rank and export csv") is None
     table.action.params["source"] = "unread.csv"
     assert grounded_plan(Plan(steps=[table]), data, "rank") is None
+
+
+async def test_web_quotes_budget_export_and_separate_draft_approval(services, tmp_path, monkeypatch):
+    budget = tmp_path / "budget.csv"
+    budget.write_text("currency,cap\nUSD,500\n")
+    output = tmp_path / "shortlist.csv"
+    names = ["A", "B", "C"]
+    urls = [f"https://example.com/{name}" for name in names]
+    rows = [
+        dict(id=name, source=url, price=price, shipping=10, currency="USD")
+        for name, url, price in zip(names, urls, [480, 450, 510], strict=True)
+    ]
+    fetch = AsyncMock(
+        side_effect=[
+            {"url": r["source"], "status": 200, "text": f"{r['id']} USD {r['price']} plus shipping 10"}
+            for r in rows
+        ]
+    )
+    monkeypatch.setattr(services.browser, "fetch", fetch)
+    first = Plan(
+        steps=[*(action("browser_read", url=url) for url in urls), action("fs_read", path=str(budget))]
+    )
+    second = Plan(
+        steps=[
+            action(
+                "table_ops",
+                operation="rank",
+                rows=rows,
+                columns=["price", "shipping"],
+                currency="USD",
+                reference="USE_SOURCE",
+                reference_source="budget.csv",
+                shared_limit=True,
+                reference_column="cap",
+            ),
+            action("fs_write", path=str(output), content="{{previous.table_ops.csv}}"),
+        ]
+    )
+    monkeypatch.setattr(services.planner, "plan", AsyncMock(side_effect=[first, second]))
+    monkeypatch.setattr(type(services.reasoner), "available", PropertyMock(return_value=True))
+    monkeypatch.setattr(
+        services.reasoner, "chat", AsyncMock(return_value=ModelResponse(content="ok", model="fixture"))
+    )
+    request = ChatRequest(message="Compare these offers, save a CSV and draft a note. Don't send it.")
+    review = await services.orchestrator.submit(request)
+    assert review.status == TaskStatus.WAITING_APPROVAL, review.answer
+    note = await services.orchestrator.handle_approval(review.approvals[0].id, "approve")
+    assert output.is_file() and note.status == TaskStatus.WAITING_APPROVAL, note.answer
+    params = note.approvals[0].payload["params"]
+    assert params["draft_only"] and not params.get("to") and "460 USD" in params["body"]
+    assert not list(services.settings.state_dir.glob("drafts/*.md"))
+    done = await services.orchestrator.handle_approval(note.approvals[0].id, "approve")
+    assert done.status == TaskStatus.COMPLETED, done.answer
+    (draft,) = services.settings.state_dir.glob("drafts/*.md")
+    assert "https://example.com/B" in draft.read_text() and fetch.await_count == 3
+    assert "https://example.com/C" not in output.read_text()
