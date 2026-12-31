@@ -9,6 +9,7 @@
 // can be corrected on the spot rather than rejected and restarted.
 
 import { useState } from "react";
+import "./ApprovalCard.css";
 import { useDobot } from "../store/dobotStore";
 import type { ApprovalRecord, GrantInfo } from "../types";
 
@@ -25,7 +26,11 @@ function getEditableParams(params: Record<string, unknown>): Record<string, stri
   return out;
 }
 
-export function ApprovalCard({ approval }: { approval: ApprovalRecord }) {
+export function ApprovalCard({ approval, onResolved }: {
+  approval: ApprovalRecord;
+  onResolved?: () => Promise<void>;
+}) {
+  const [error, setError] = useState("");
   const decide = useDobot((state) => state.decide);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
@@ -36,7 +41,10 @@ export function ApprovalCard({ approval }: { approval: ApprovalRecord }) {
   const [edits, setEdits] = useState<Record<string, string>>(() => getEditableParams(params));
 
   const grant = approval.payload?.grant as GrantInfo | undefined;
-  const hasEditableFields = Object.keys(getEditableParams(params)).length > 0;
+  // A folder grant is tied to the specific location in this preview.
+  const hasEditableFields = !grant && Object.keys(getEditableParams(params)).length > 0;
+  const targets = ["path", "source", "destination", "recipient", "to", "url", "command", "target"]
+    .filter((key) => typeof params[key] === "string");
 
   const dirtyEdits = Object.fromEntries(
     Object.entries(edits).filter(([key, value]) => value !== String(params[key] ?? "")),
@@ -44,25 +52,49 @@ export function ApprovalCard({ approval }: { approval: ApprovalRecord }) {
   const hasEdits = Object.keys(dirtyEdits).length > 0;
 
   async function resolve(decision: "approve" | "reject", scope: "once" | "lifetime" = "once") {
+    if (busy) return;
     setBusy(true);
-    if (decision === "approve" && hasEdits) {
-      await decide(approval.id, "edit", note, dirtyEdits, scope);
-    } else {
-      await decide(approval.id, decision, note, undefined, scope);
+    setError("");
+    try {
+      if (decision === "approve" && hasEdits) {
+        await decide(approval.id, "edit", note, dirtyEdits, scope);
+      } else {
+        await decide(approval.id, decision, note, undefined, scope);
+      }
+      // The shared store handles API errors internally; keep the pending card actionable.
+      const state = useDobot.getState();
+      if (state.lastError && state.approvals.some((item) => item.id === approval.id)) {
+        setError(state.lastError);
+      }
+      await onResolved?.();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setBusy(false);
     }
-    setBusy(false);
   }
 
   return (
-    <div className="approval">
+    <div className="approval" aria-busy={busy}>
+      <div className="approval__eyebrow">Next approval · {approval.action}</div>
       <div className="row" style={{ justifyContent: "space-between" }}>
         <div className="approval__title">{approval.description}</div>
         <span className={`risk risk--${approval.risk}`}>{approval.risk}</span>
       </div>
-      <div className="mono" style={{ color: "var(--text-dim)" }}>
-        action: {approval.action}
-      </div>
-      {approval.preview.length > 0 && (
+      {targets.map((key) => <div className="approval__target" key={key}>
+        <span>{key}</span><bdi className="mono">{dirtyEdits[key] ?? String(params[key])}</bdi>
+      </div>)}
+      {approval.action === "fs_write" && <div className="approval__hint">
+        {params.overwrite ? "Can replace an existing file. Overwrites cannot be undone."
+          : "Create only. Undo is available for unchanged new files with a saved output record."}
+      </div>}
+      {approval.action === "fs_write" && typeof params.content === "string" && (
+        <details className="approval__content">
+          <summary>Review file contents · {params.content.length.toLocaleString()} characters</summary>
+          <pre>{params.content || "(Empty file)"}</pre>
+        </details>
+      )}
+      {!hasEdits && approval.preview.length > 0 && (
         <ul>
           {approval.preview.map((line, index) => (
             <li key={index}>{line}</li>
@@ -96,6 +128,7 @@ export function ApprovalCard({ approval }: { approval: ApprovalRecord }) {
             <label key={key} style={{ display: "flex", flexDirection: "column", gap: 2 }}>
               <span className="mono" style={{ color: "var(--text-dim)", fontSize: "0.8em" }}>{key}</span>
               <input
+                disabled={busy}
                 value={edits[key]}
                 onChange={(e) => setEdits((prev) => ({ ...prev, [key]: e.target.value }))}
                 style={{ fontFamily: "monospace" }}
@@ -104,7 +137,7 @@ export function ApprovalCard({ approval }: { approval: ApprovalRecord }) {
           ))}
           {hasEdits && (
             <div className="mono" style={{ color: "var(--text-dim)", fontSize: "0.8em" }}>
-              Approving will apply your edits above.
+              The original preview no longer applies. Submit your changes for a new review.
             </div>
           )}
         </div>
@@ -112,33 +145,36 @@ export function ApprovalCard({ approval }: { approval: ApprovalRecord }) {
 
       {showNote && (
         <input
+          disabled={busy}
+          aria-label="Activity log note"
           placeholder="Note for the activity log (optional)"
           value={note}
           onChange={(event) => setNote(event.target.value)}
           style={{ marginTop: 8 }}
         />
       )}
+      {error && <div role="alert" className="notice notice--danger">{error}</div>}
       <div className="approval__actions">
         {grant ? (
           <>
             <button className="primary" disabled={busy} onClick={() => resolve("approve", "once")}>
-              {hasEdits ? "Apply & Allow once" : "Allow once"}
+              Allow once
             </button>
             <button className="primary" disabled={busy} onClick={() => resolve("approve", "lifetime")}>
-              {hasEdits ? "Apply & Always allow" : "Always allow"}
+              Always allow
             </button>
           </>
         ) : (
           <button className="primary" disabled={busy} onClick={() => resolve("approve")}>
-            {hasEdits ? "Apply edits & Approve" : "Approve"}
+            {hasEdits ? "Submit edits" : "Approve once"}
           </button>
         )}
         <button className="danger" disabled={busy} onClick={() => resolve("reject")}>
           Reject
         </button>
         {hasEditableFields && (
-          <button className="ghost" disabled={busy} onClick={() => setShowEdit((v) => !v)}>
-            {showEdit ? "Hide edit" : "Edit params"}
+          <button className="ghost" disabled={busy} onClick={() => { setShowEdit(!showEdit); setEdits(getEditableParams(params)); }}>
+            {showEdit ? "Discard edits" : "Edit details"}
           </button>
         )}
         <button className="ghost" disabled={busy} onClick={() => setShowNote((value) => !value)}>
