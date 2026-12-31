@@ -1,39 +1,43 @@
-# Screenshots
+# Dobot screenshots
 
-Real captures of the desktop app (Tauri shell renders in any browser, so these are headless-Chromium
-shots of the running frontend against the live backend — nothing mocked). Taken 28 October 2026 with
-the **Console** theme, 1440×900.
+These captures show the React frontend from [`31a6a18`](https://github.com/SaiPavankumar22/Dobot/commit/31a6a183922d87321f81d144f73481c796818e87) running in Chromium against a local FastAPI backend with no provider keys. The full windows are 1240 × 820. The wheel, quick chat and two task cards are cropped to their controls. The example uses a temporary Linux home directory; Windows paths and native window decorations will differ.
 
-| File | Page | What it shows |
-| --- | --- | --- |
-| `chat.png` | Chat | History sidebar with the Workspace entry, a rendered markdown answer, mode pills, composer with mic and screen chips |
-| `overview.png` | Overview | Level/XP card, numbered stat cards, provider health chips, live activity log |
-| `tasks.png` | Tasks | Stats strip, filter toolbar, task records with run controls |
-| `skills.png` | Skills | Skill cards grid with CLEAN pills, search and filters |
-| `security.png` | Security | Sandbox honesty card, human-control toggles, micro-label sections |
-| `activity.png` | Activity | The full event timeline, with the timeline / debug-trace switch |
-| `settings.png` | Settings | Key management, storage controls, live backend capabilities, updates |
+Select an image to inspect the full-size capture.
 
-## Recapturing
+## Chat and shortcuts
 
-With the backend and Vite dev server running:
+| Chat | Floating dot |
+| --- | --- |
+| [![Chat home with editable prompt starters](chat.png)](chat.png) | [![Open shortcut wheel over the chat window](floating-dot.png)](floating-dot.png) |
 
-```bash
-cd docs/screenshots
-EDGE="/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"
-shot() { name="$1"; hash="$2"; "$EDGE" --headless=new --disable-gpu --hide-scrollbars \
-  --window-size=1440,900 --virtual-time-budget=9000 \
-  --user-data-dir="$TEMP/edge-shot-$$-$name" \
-  --screenshot="$(pwd -W)/$name.png" "http://127.0.0.1:1420/$hash" 2>/dev/null; }
+| Quick actions | Quick chat |
+| --- | --- |
+| [![Six-action shortcut wheel](wheel.png)](wheel.png) | [![Compact chat with starters for a screen selection, next steps and a reply](quick-chat.png)](quick-chat.png) |
 
-shot chat ""              # the chat page needs no hash
-shot overview "#/overview"
-shot tasks "#/tasks"
-shot skills "#/skills"
-shot security "#/security"
-shot activity "#/activity"
-shot settings "#/settings"
-```
+## From request to result
 
-Each shot gets its own `--user-data-dir`, so every capture starts from a clean profile — the default
-Console theme, no stale localStorage, exactly what a first-run user sees.
+In **Assist** mode, the request was “Create a file called project-notes.md in my home folder.” After **Approve once**, Dobot created the file. Opening the result shows its contents and the checks performed on disk.
+
+| Approval | Verified result |
+| --- | --- |
+| [![Preview the destination and file contents before approval](approval.png)](approval.png) | [![Preview of the created file with verification and Undo](receipt.png)](receipt.png) |
+
+## Workspace
+
+| Navigation | Task history |
+| --- | --- |
+| [![Searchable workspace sections](workspace.png)](workspace.png) | [![Task filters and individual results](tasks.png)](tasks.png) |
+| **Overview** | **Activity** |
+| [![Task counts and provider status](overview.png)](overview.png) | [![Event timeline for local file tasks](activity.png)](activity.png) |
+| **Skills** | **Security** |
+| [![Skill library and search](skills.png)](skills.png) | [![Runtime, isolation and user controls](security.png)](security.png) |
+
+## Settings and provider privacy
+
+[![Provider permissions and the local backend address](settings.png)](settings.png)
+
+## Refreshing the gallery
+
+Follow the [source setup](../../README.md#run-from-source) in a disposable profile with a fresh state directory. Start the backend and browser preview, then open `http://127.0.0.1:1420/`. Use **Floating dot** for the wheel and quick chat, or open `#/menu` for the isolated wheel. Use `#/overview`, `#/activity`, `#/skills`, `#/security` and `#/settings` for dashboard views.
+
+Use sample data only. Dismiss notifications and check for private paths, names, chats and account details before committing new screenshots.
