@@ -5,7 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException
 
 from app.api.deps import ServicesDep
-from app.schemas import ChatRequest, TaskCreateRequest, TaskRecord, TaskStatus
+from app.schemas import TaskCreateRequest, TaskRecord, TaskStatus
 
 router = APIRouter(prefix="/tasks", tags=["tasks"])
 
@@ -60,10 +60,15 @@ async def run_task(task_id: str, services: ServicesDep) -> TaskRecord:
             status_code=404,
             detail={"code": "TASK_NOT_FOUND", "message": f"no task {task_id}", "recoverable": False},
         )
-    record = TaskRecord.model_validate(doc)
-    await services.orchestrator.submit_background(
-        ChatRequest(message=record.description or record.title, source="task-run")
-    )
+    record = await services.orchestrator.start_pending(task_id)
+    if record is None:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "TASK_NOT_PENDING",
+                "message": "Review existing attempts before starting a new task.",
+            },
+        )
     return record
 
 
@@ -76,9 +81,7 @@ async def cancel_task(task_id: str, services: ServicesDep) -> TaskRecord:
             detail={"code": "TASK_NOT_FOUND", "message": f"no task {task_id}", "recoverable": False},
         )
     await services.orchestrator.kill(task_id)
-    doc["status"] = TaskStatus.CANCELLED.value
-    doc["error"] = "cancelled by user"
-    await services.store.insert("tasks", doc)
+    doc = await services.store.get("tasks", task_id) or doc
     return TaskRecord.model_validate(doc)
 
 
@@ -98,7 +101,8 @@ async def resume_task(task_id: str, services: ServicesDep) -> TaskRecord:
     doc = await services.store.get("tasks", task_id)
     if not doc:
         raise HTTPException(status_code=404, detail={"code": "TASK_NOT_FOUND", "message": task_id})
-    await services.orchestrator.resume(task_id)
+    if doc.get("status") != TaskStatus.PAUSED.value or not await services.orchestrator.resume(task_id):
+        raise HTTPException(status_code=409, detail={"code": "TASK_NOT_PAUSED", "message": task_id})
     doc["status"] = TaskStatus.IN_PROGRESS.value
     return TaskRecord.model_validate(doc)
 

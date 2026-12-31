@@ -417,7 +417,55 @@ class ChatMessageRecord(BaseModel):
     created_at: datetime = Field(default_factory=utcnow)
 
 
+class Goal(BaseModel):
+    version: int = 1
+    outputs: list[str] = Field(default_factory=list)
+    constraints: list[str] = Field(default_factory=list)
+    workspace: str = ""
+    checks: list[str] = Field(default_factory=list)
+    max_actions: int = 12
+    max_replans: int = 2
+    active_seconds: int = 300
+
+
+ReceiptStatus = Literal["verified", "partial", "blocked", "cancelled", "unknown"]
+
+
+class ReceiptOutput(BaseModel):
+    step_id: str
+    tool: str
+    status: ReceiptStatus
+    detail: str
+    path: str | None = None
+
+
+class Receipt(BaseModel):
+    version: int = 1
+    status: ReceiptStatus = "unknown"
+    outputs: list[ReceiptOutput] = Field(default_factory=list)
+    missing: list[str] = Field(default_factory=list)
+
+
+class Attempt(BaseModel):
+    version: int = 1
+    id: str = Field(default_factory=lambda: new_id("attempt"))
+    task_id: str
+    step_id: str
+    tool: str
+    fingerprint: str
+    before: str = ""
+    approval_id: str | None = None
+    outcome: Literal["dispatching", "succeeded", "failed", "unknown"] = "dispatching"
+    started_at: datetime = Field(default_factory=utcnow)
+    finished_at: datetime | None = None
+    evidence: list[str] = Field(default_factory=list)
+    recovery: bool = False
+
+
 class TaskRecord(BaseModel):
+    goal: Goal | None = None
+    receipt: Receipt | None = None
+    attempts: list[Attempt] = Field(default_factory=list)
     id: str = Field(default_factory=lambda: new_id("task"))
     user_id: str = "local"
     title: str = ""
