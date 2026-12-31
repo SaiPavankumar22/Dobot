@@ -1,11 +1,11 @@
 """Attachments: what may be attached to a chat message, and how big it may be.
 
-Two kinds are supported, both on purpose:
+Attachments are processed locally before entering context:
 
 * **Images** ride the same path as a selected screen region — the configured vision model
   (``NEMOTRON_VISION_MODEL``) reads them, and the description becomes context.
-* **Text documents** are decoded and inlined into the prompt. No binary office formats: a PDF or a
-  .docx that arrives as garbage bytes would poison the plan, and the honest alternative is to say so.
+* **Text files** are decoded and inlined into the prompt.
+* **PDF, DOCX and XLSX** are converted to bounded, cited text; raw bytes never enter the prompt.
 
 Every cap lives here, and ``GET /chat/attachments`` publishes them, so the desktop UI pre-checks
 against the same numbers the server enforces. A limit that only exists in the client is a lie the
@@ -19,8 +19,11 @@ import binascii
 from dataclasses import dataclass
 from pathlib import Path
 
+from app.tools.documents import DOCUMENT_TYPES, MAX_DOCUMENT_BYTES, DocumentError, extract_document
+
 # --------------------------------------------------------------------------- limits
 
+EXCERPT_MIME = "text/x-dobot-document-excerpt"
 MAX_IMAGES = 4
 MAX_IMAGE_BYTES = 5 * 1024 * 1024  # decoded, per image (~5 MP PNG)
 MAX_TEXT_FILES = 4
@@ -69,9 +72,10 @@ class Prepared:
     """One accepted attachment, decoded."""
 
     name: str
-    kind: str  # "image" | "text"
+    kind: str  # "image" | "text" | "document"
     mime: str
     data: bytes
+    truncated: bool = False
 
     @property
     def size(self) -> int:
@@ -89,7 +93,8 @@ def limits() -> dict:
         "files": {
             "max_count": MAX_TEXT_FILES,
             "max_bytes": MAX_TEXT_FILE_BYTES,
-            "extensions": sorted(TEXT_EXTENSIONS),
+            "extensions": sorted(TEXT_EXTENSIONS | DOCUMENT_TYPES.keys()),
+            "document_max_bytes": MAX_DOCUMENT_BYTES,
         },
         "max_chars_in_prompt": MAX_ATTACHMENT_CHARS,
     }
@@ -103,6 +108,10 @@ def kind_for(name: str, mime: str) -> str | None:
     """
     clean_mime = (mime or "").strip().lower()
     suffix = Path(name or "").suffix.lower()
+    if clean_mime == EXCERPT_MIME:
+        return "text"
+    if suffix in DOCUMENT_TYPES:
+        return "document" if clean_mime in {"", "application/octet-stream", DOCUMENT_TYPES[suffix]} else None
     if clean_mime in IMAGE_MIMES:
         return "image"
     if clean_mime.startswith("image/"):
@@ -160,7 +169,7 @@ def prepare(attachments: list) -> list[Prepared]:
         if kind is None:
             raise AttachmentError(
                 "UNSUPPORTED_TYPE",
-                f"{label}: only images (PNG/JPEG/WebP/GIF) and text files are supported",
+                f"{label}: use images (PNG/JPEG/WebP/GIF), PDF, DOCX, XLSX or text files",
             )
         payload = decode(data)
         if not payload:
@@ -179,6 +188,15 @@ def prepare(attachments: list) -> list[Prepared]:
             files += 1
             if files > MAX_TEXT_FILES:
                 raise AttachmentError("TOO_MANY_FILES", f"at most {MAX_TEXT_FILES} files per message")
+            if kind == "document":
+                if len(payload) > MAX_DOCUMENT_BYTES:
+                    raise AttachmentError("FILE_TOO_LARGE", f"{label}: the document limit is 4 MB")
+                try:
+                    result = extract_document(label, payload)
+                except DocumentError as exc:
+                    raise AttachmentError("DOCUMENT_UNREADABLE", f"{label}: {exc}") from exc
+                prepared.append(Prepared(label, kind, mime, result["text"].encode(), result["truncated"]))
+                continue
             if len(payload) > MAX_TEXT_FILE_BYTES:
                 raise AttachmentError(
                     "FILE_TOO_LARGE",
@@ -196,4 +214,28 @@ def decode_text(prepared: Prepared) -> tuple[str, bool]:
     text = "".join(char for char in text if char in "\n\t\r" or ord(char) >= 32)
     if len(text) > MAX_TEXT_FILE_CHARS:
         return text[:MAX_TEXT_FILE_CHARS], True
-    return text, False
+    return text, prepared.truncated
+
+
+def prepare_for_chat(attachments: list) -> None:
+    """Validate once, replacing binary documents with their bounded, attributed text in graph state."""
+    if any(item.mime.strip().lower() == EXCERPT_MIME for item in attachments):
+        raise AttachmentError("UNSUPPORTED_TYPE", "Send the original document, not an internal excerpt.")
+    prepared = prepare(attachments)
+    count = sum(item.kind == "document" for item in prepared)
+    if not count:
+        return
+    budget = min(MAX_TEXT_FILE_CHARS, MAX_ATTACHMENT_CHARS // count)
+    for item, parsed in zip(attachments, prepared, strict=True):
+        if parsed.kind != "document":
+            continue
+        # Keep the original filename for citations and flag every partial extract explicitly.
+        item.mime = EXCERPT_MIME
+        text, truncated = decode_text(parsed)
+        if truncated or len(text) > budget:
+            marker = "\n[TRUNCATED: document excerpt only]"
+            text = text[:budget - len(marker)]
+            if item.name.lower().endswith(".xlsx") and "\n" in text:
+                text = text.rsplit("\n", 1)[0]
+            text += marker
+        item.data = base64.b64encode(text.encode()).decode("ascii")

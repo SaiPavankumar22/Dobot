@@ -43,8 +43,7 @@ def test_kind_follows_mime_then_filename() -> None:
     assert kind_for("notes.txt", "text/plain") == "text"
     # Browsers hand over octet-stream for ordinary files; the extension is the fallback.
     assert kind_for("report.md", "application/octet-stream") == "text"
-    # A PDF is not text we can honestly read, and guessing would poison the plan.
-    assert kind_for("contract.pdf", "application/pdf") is None
+    assert kind_for("contract.pdf", "application/pdf") == "document"
     assert kind_for("archive.zip", "application/zip") is None
     assert kind_for("drawing.bmp", "image/bmp") is None
 
@@ -67,7 +66,7 @@ def test_images_are_capped_by_count_and_size() -> None:
 
 def test_text_files_are_capped_and_unsupported_types_are_refused() -> None:
     with pytest.raises(AttachmentError) as unsupported:
-        prepare([item("contract.pdf", "application/pdf", b"%PDF-1.4")])
+        prepare([item("slides.pptx", "application/octet-stream", b"PK")])
     assert unsupported.value.code == "UNSUPPORTED_TYPE"
     assert "images" in unsupported.value.message  # the message tells the user what IS allowed
 
@@ -166,7 +165,7 @@ def test_chat_rejects_an_unsupported_attachment_with_a_reason(client: TestClient
         "/chat",
         json={
             "message": "read this",
-            "context": {"screen": False, "attachments": [item("contract.pdf", "application/pdf", b"%PDF-1.4")]},
+            "context": {"screen": False, "attachments": [item("slides.pptx", "application/octet-stream", b"PK")]},
         },
     )
     assert response.status_code == 422

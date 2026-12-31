@@ -4,6 +4,10 @@
 export type RiskLevel = "LOW" | "MEDIUM" | "HIGH" | "CRITICAL";
 export type Verdict = "ALLOW" | "APPROVAL" | "BLOCK";
 export type TaskStatus =
+  | "VERIFYING"
+  | "RETRYING"
+  | "QUEUED"
+  | "RECOVERY_REQUIRED"
   | "PENDING"
   | "PLANNING"
   | "IN_PROGRESS"
@@ -66,7 +70,7 @@ export interface ChatAttachment {
 /** The published attachment contract the composer pre-checks against. */
 export interface AttachmentLimits {
   images: { max_count: number; max_bytes: number; types: string[] };
-  files: { max_count: number; max_bytes: number; extensions: string[] };
+  files: { max_count: number; max_bytes: number; document_max_bytes?: number; extensions: string[] };
   max_chars_in_prompt: number;
   accepted: { image_types: string[]; text_extensions: string[] };
 }
@@ -163,6 +167,12 @@ export interface TaskStepRecord {
 }
 
 export interface TaskRecord {
+  receipt?: {
+    version: number;
+    status: "verified" | "partial" | "blocked" | "cancelled" | "unknown";
+    outputs: { step_id: string; tool: string; status: string; detail: string; path?: string | null }[];
+    missing: string[];
+  } | null;
   id: string;
   title: string;
   description: string;

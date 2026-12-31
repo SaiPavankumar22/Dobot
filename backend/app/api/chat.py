@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
+
 from fastapi import APIRouter, HTTPException
 
 from app.api.deps import ServicesDep
-from app.core.attachments import IMAGE_MIMES, TEXT_EXTENSIONS, AttachmentError, limits, prepare
+from app.core.attachments import IMAGE_MIMES, TEXT_EXTENSIONS, AttachmentError, limits, prepare_for_chat
 from app.schemas import ChatRequest, ChatResponse, TaskStatus
 from app.tools.registry import default_registry
 
@@ -29,7 +31,8 @@ async def chat(request: ChatRequest, services: ServicesDep) -> ChatResponse:
                 detail={"code": "EMPTY_MESSAGE", "message": "message must not be empty", "recoverable": True},
             )
     try:
-        prepare(request.context.attachments)
+        if request.context.attachments:
+            await asyncio.to_thread(prepare_for_chat, request.context.attachments)
     except AttachmentError as exc:
         # Rejected before the planner ever sees it, with the reason the UI can show verbatim.
         raise HTTPException(
@@ -56,9 +59,7 @@ async def attachment_limits() -> dict:
     that differs from the server's is just a slower error message.
     """
     return {
-        "images": {**limits()["images"]},
-        "files": limits()["files"],
-        "max_chars_in_prompt": limits()["max_chars_in_prompt"],
+        **limits(),
         "accepted": {
             "image_types": sorted(IMAGE_MIMES),
             "text_extensions": sorted(TEXT_EXTENSIONS),

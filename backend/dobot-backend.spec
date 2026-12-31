@@ -12,7 +12,7 @@
 
 import os
 
-from PyInstaller.utils.hooks import collect_all, collect_submodules
+from PyInstaller.utils.hooks import collect_all, collect_submodules, copy_metadata
 
 block_cipher = None
 
@@ -31,6 +31,8 @@ a = Analysis(
     pathex=[os.path.join(os.getcwd(), "app")],
     datas=[
         (skills_src, "skills"),
+        *copy_metadata("pypdf"),  # BSD-3-Clause, including license
+        *copy_metadata("defusedxml"),  # PSFL, including license
         *voice_datas,
         *ct2_datas,
         *onnx_datas,
@@ -51,6 +53,8 @@ a = Analysis(
     # change between compatible releases.
     hiddenimports=[
         *collect_submodules("uvicorn"),
+        *collect_submodules("pypdf"),
+        "defusedxml.ElementTree",
         *collect_submodules("langgraph"),
         *voice_hidden,
         *ct2_hidden,
@@ -73,7 +77,7 @@ a = Analysis(
         "app.api.ws",
     ],
     hookspath=[],
-    runtime_hooks=[],
+    runtime_hooks=[os.path.join(SPECPATH, "app", "tools", "document_worker.py")],
     excludes=["tkinter", "matplotlib"],
     cipher=block_cipher,
     noarchive=False,
