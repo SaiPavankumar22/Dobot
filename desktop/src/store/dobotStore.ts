@@ -174,6 +174,7 @@ function storedMode(): ExecutionMode {
 
 /** Whether this module has already attached its socket listeners. */
 let subscribed = false;
+let approvalRead = 0;
 
 function makeId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -354,6 +355,12 @@ export const useDobot = create<DobotStore>((set, get) => ({
         // The detail is what makes the dot readable at a glance: "understanding your request",
         // "read file …", not just a spinning glyph.
         set({ dotStatus: status, dotDetail: event.message || "" });
+        break;
+      }
+      case "approval_resolved": {
+        // A decision in another webview must also clear the floating badge.
+        set((state) => ({ approvals: state.approvals.filter((a) => a.id !== event.data.approval_id) }));
+        void get().refreshApprovals();
         break;
       }
       case "approval_required": {
@@ -570,8 +577,10 @@ export const useDobot = create<DobotStore>((set, get) => ({
   clearSelection: () => set({ selection: null }),
 
   refreshApprovals: async () => {
+    const read = ++approvalRead;
     try {
-      set({ approvals: await api.approvals() });
+      const approvals = await api.approvals();
+      if (read === approvalRead) set({ approvals });
     } catch {
       /* backend may be starting */
     }

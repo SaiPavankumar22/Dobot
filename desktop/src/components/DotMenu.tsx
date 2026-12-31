@@ -1,125 +1,80 @@
-// The dot's radial menu. The shell opens this window centred on the icon, so the dot itself is the
-// hub the three options spring out of:
-//
-//   chat     the compact dialog a double click on the dot also opens
-//   snip     grab a region of the screen; the shell sends it back and raises the dialog to ask about
-//   voice    the live voice agent, shown as a compact music-bar orb
-//
-// It dismisses itself on a pick, a click anywhere on it (including on the icon at its centre),
-// Esc, losing focus, or a few idle seconds.
-
-import { useEffect, useMemo, useRef, useState } from "react";
-import { IconChat, IconCrop, IconPhone } from "./Icons";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { native } from "../services/native";
 import { useDobot } from "../store/dobotStore";
+import { ActionWheel, type DotAction } from "./DotSurface";
+import { useDotState } from "./DobotDot";
 
-type ItemId = "chat" | "snip" | "voice";
+function closeNative() { void native.closeMenu(); }
+async function chooseNative(id: DotAction) {
+  await native.closeMenu();
+  if (id === "chat") return native.openPanel();
+  if (id === "snip") return native.openOverlay();
+  if (id === "voice") return native.startVoiceCall();
+  return native.openDashboard(id);
+}
 
-const ITEMS: { id: ItemId; label: string; hint: string; Icon: typeof IconChat }[] = [
-  { id: "chat", label: "Chat", hint: "Ask Dobot in the quick dialog", Icon: IconChat },
-  { id: "snip", label: "Snip", hint: "Snip a piece of the screen and ask about it", Icon: IconCrop },
-  { id: "voice", label: "Voice", hint: "Talk to Dobot out loud, on a live call", Icon: IconPhone },
-];
-
-/** Nothing chosen: the menu retires by itself so it can never strand an invisible click shield. */
-const IDLE_MS = 15_000;
-/** A press this soon after the menu opens is the tail of a double-click on the dot, not a miss —
- *  the menu window covers the icon by then, so the dot never sees that second press and the menu
- *  has to honour it on its behalf. It must match the dot's own double-click window (DOUBLE_MS in
- *  DobotDot): any shorter and a normally paced double click flashes the menu open and shut instead
- *  of opening the dialog. */
-const DOUBLE_GRACE_MS = 460;
-
-export function DotMenu() {
-  const [open, setOpen] = useState(false);
-  const openedAt = useRef(Date.now());
-
-  // Keep the fan on the left of the always-on dot. The menu window is intentionally small and
-  // transparent, so this avoids covering the user's working area and never creates a screen-wide
-  // input shield.
-  const base = useMemo(() => 180, []);
-
+export function DotMenu({ onPick = chooseNative, onClose = closeNative }: {
+  onPick?: (id: DotAction) => void;
+  onClose?: () => void;
+} = {}) {
+  const state = useDotState();
+  const [opening, setOpening] = useState(0);
+  const root = useRef<HTMLDivElement>(null);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  const chosen = useRef(false);
+  useLayoutEffect(() => {
+    if (opening > 0) root.current?.querySelector<HTMLElement>(".companion-wheel")?.focus({ preventScroll: true });
+  }, [opening]);
   useEffect(() => {
-    document.body.classList.add("transparent");
-    // Render collapsed first, then spring open — that is what turns the entrance into animation.
-    const frame = requestAnimationFrame(() => setOpen(true));
-    const idle = window.setTimeout(() => void native.closeMenu(), IDLE_MS);
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        void native.closeMenu();
-      }
-    };
-    // Focus went elsewhere (a click on another app): it dismissed the menu as surely as a click on it.
-    const onBlur = () => void native.closeMenu();
-    window.addEventListener("keydown", onKey);
-    window.addEventListener("blur", onBlur);
+    let active = true;
+    let timer = 0;
+    let unlisten: (() => void) | undefined;
+    const host = root.current!;
+    function dismiss() {
+      window.clearTimeout(timer);
+      if (!chosen.current) closeRef.current();
+      chosen.current = true;
+    }
+    function arm() {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(dismiss, 15000);
+    }
+    function show() {
+      if (!active) return;
+      chosen.current = false;
+      setOpening((n) => n + 1);
+      arm();
+      void useDobot.getState().refreshApprovals();
+    }
+    function key(e: KeyboardEvent) {
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); dismiss(); }
+      else arm();
+    }
+    // The Tauri webview is created once and hidden between picks. Each show
+    // gets its own idle budget; mouse or keyboard use extends it.
+    if (!native.isNative || document.hasFocus()) show();
+    void native.onMenuOpened(show).then((off) => { if (!active) off?.(); else unlisten = off ?? undefined; });
+    window.addEventListener("blur", dismiss);
+    // Arrow keys are consumed by the wheel. Count them before its handler stops propagation.
+    window.addEventListener("keydown", key, true);
+    host.addEventListener("pointermove", arm);
+    host.addEventListener("pointerdown", arm);
     return () => {
-      cancelAnimationFrame(frame);
-      window.clearTimeout(idle);
-      window.removeEventListener("keydown", onKey);
-      window.removeEventListener("blur", onBlur);
+      active = false; unlisten?.();
+      window.clearTimeout(timer);
+      window.removeEventListener("blur", dismiss);
+      window.removeEventListener("keydown", key, true);
+      host.removeEventListener("pointermove", arm);
+      host.removeEventListener("pointerdown", arm);
     };
   }, []);
-
-  async function choose(id: ItemId) {
-    if (id === "chat") {
-      // The shell retires the menu while it raises (or lowers) the dialog.
-      await native.togglePanel();
-      return;
-    }
-    if (id === "snip") {
-      if (native.isNative) {
-        await native.closeMenu();
-        // Drag a region: the shell captures it, hands it to every window and opens the dialog
-        // with the snip already attached — type the question, press Enter.
-        await native.openOverlay();
-      } else {
-        await native.closeMenu();
-        // Browser demo path: the selector draws over this window, as it does in chat.
-        useDobot.getState().setCapturing(true);
-      }
-      return;
-    }
-    // Voice agent: the shell raises the dialog as the phone — the panel dials the backend from
-    // there, so this window only has to get out of the way (open_panel retires the menu itself).
-    if (id === "voice") {
-      await native.startVoiceCall();
-      return;
-    }
-  }
-
-  return (
-    <div
-      className={`radial ${open ? "radial--open" : ""}`}
-      onMouseDown={(event) => {
-        if (event.target instanceof Element && event.target.closest(".radial__item")) return;
-        // The second press of a double-click lands here (the menu covers the dot by now): honour it.
-        if (Date.now() - openedAt.current < DOUBLE_GRACE_MS) {
-          void native.togglePanel();
-          return;
-        }
-        void native.closeMenu();
-      }}
-      title="Pick one — or click away to dismiss"
-    >
-      {ITEMS.map((item, index) => (
-        <button
-          key={item.id}
-          className="radial__item"
-          style={{ "--i": index, "--angle": `${base + (index - 1) * 45}deg` } as React.CSSProperties}
-          // mousedown, not click: the menu window hides itself before a click would ever fire.
-          onMouseDown={(event) => {
-            event.stopPropagation();
-            void choose(item.id);
-          }}
-          title={item.hint}
-          aria-label={item.label}
-        >
-          <item.Icon size={20} />
-          <span className="radial__label">{item.label}</span>
-        </button>
-      ))}
-    </div>
-  );
+  return <div className="companion-host" ref={root} tabIndex={-1} role="dialog" aria-label="Quick actions"
+    onPointerDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+    <ActionWheel key={opening} state={state} onClose={onClose} onPick={(id) => {
+      if (chosen.current) return;
+      chosen.current = true;
+      void onPick(id);
+    }} />
+  </div>;
 }

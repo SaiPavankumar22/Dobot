@@ -1,7 +1,8 @@
-// One bundle, five windows. The Tauri shell labels each window:
+// One bundle, six windows. The Tauri shell labels each window:
 //
 //   chat       the default surface — an ordinary chatbot window (sidebar · thread · composer)
 //   dot        the always-on floating dot, only shown when the user enables it
+//   menu       the six-action wheel centered on the dot
 //   panel      the compact quick-ask surface anchored to the dot
 //   dashboard  tasks · automations · approvals · memory · skills · activity · security · settings
 //   overlay    the temporary region-selection layer
@@ -10,6 +11,7 @@
 // without the native shell.
 
 import { useEffect, useState } from "react";
+import { BrowserCompanion } from "./components/BrowserCompanion";
 import { ChatPanel } from "./components/ChatPanel";
 import { Confetti } from "./components/Confetti";
 import { DobotDot } from "./components/DobotDot";
@@ -86,7 +88,10 @@ export default function App() {
       document.body.classList.add("transparent");
     }
     connect();
-    return () => disconnect();
+    return () => {
+      document.body.classList.remove("transparent");
+      disconnect();
+    };
   }, [connect, disconnect, windowKind]);
 
   useEffect(() => {
@@ -158,14 +163,17 @@ export default function App() {
 
   return (
     <>
-      {windowKind === "dot" && <DobotDot />}
-      {windowKind === "dot" && capturing && (
+      {native.isNative && windowKind === "dot" && <DobotDot />}
+      {!native.isNative && (windowKind === "dot" || windowKind === "menu") && (
+        <BrowserCompanion key={windowKind} initial={windowKind} />
+      )}
+      {(windowKind === "dot" || windowKind === "menu") && capturing && (
         <ScreenSelector
           onDone={(selection) => finishBrowserSelection(selection as never)}
           onCancel={() => useDobot.setState({ capturing: false })}
         />
       )}
-      {windowKind === "menu" && <DotMenu />}
+      {native.isNative && windowKind === "menu" && <DotMenu />}
       {windowKind === "panel" && <ChatPanel />}
       {windowKind === "overlay" && (
         <ScreenSelector

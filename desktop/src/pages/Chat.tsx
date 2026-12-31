@@ -5,6 +5,7 @@
 // header. With the switch off, nothing of Dobot is on screen but this window.
 
 import "./chat.css";
+import { BrowserCompanion } from "../components/BrowserCompanion";
 import { WorkspaceGrid } from "../components/WorkspaceGrid";
 import { ChatStarters, ChatWelcome } from "../components/ChatWelcome";
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -446,7 +447,7 @@ export function Chat() {
                 checked={dotEnabled}
                 onChange={(value) => void setDotEnabled(value)}
                 label="Floating dot"
-                hint="Keep Dobot's floating dot on screen above every window"
+                hint={native.isNative ? "Keep Dobot above your windows" : "Float Dobot inside this tab"}
               />
             </div>
           </div>
@@ -454,7 +455,7 @@ export function Chat() {
 
         {dotEnabled && (
           <div className="chat__banner">
-            Click the floating dot for shortcuts or double-click to ask a question.
+            Click for actions · Double-click for chat · Right-click for tasks or approvals · Drag to move
           </div>
         )}
 
@@ -825,6 +826,11 @@ export function Chat() {
           </>
         )}
       </main>
+      {!native.isNative && dotEnabled && <BrowserCompanion onSection={(id) => {
+        setSidebarOpen(false);
+        setWorkspaceOpen(false);
+        openSection(id);
+      }} />}
     </div>
   );
 }
