@@ -46,7 +46,15 @@ export function Dashboard() {
   useEffect(() => {
     const onHash = () => setSection(sectionFromHash());
     window.addEventListener("hashchange", onHash);
-    return () => window.removeEventListener("hashchange", onHash);
+    let disposed = false;
+    const subscription = native.onRoute((route) => {
+      if (!disposed && SECTIONS.some((item) => item.id === route)) window.location.hash = `#/${route}`;
+    });
+    return () => {
+      disposed = true;
+      void subscription.then((off) => off?.());
+      window.removeEventListener("hashchange", onHash);
+    };
   }, []);
 
   return (

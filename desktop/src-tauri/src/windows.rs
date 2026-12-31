@@ -24,11 +24,9 @@ pub const PANEL: &str = "panel";
 pub const DASHBOARD: &str = "dashboard";
 pub const OVERLAY: &str = "overlay";
 
-/// The dot window is 72px with the 44px circle centred in it: the circle's centre sits at +36.
-pub const DOT_HALF: i32 = 36;
-/// The radial menu window is a square whose centre must land on the dot's circle.
-pub const MENU_SIZE: i32 = 310;
-pub const MENU_HALF: i32 = MENU_SIZE / 2;
+#[path = "geometry.rs"]
+mod geometry;
+use geometry::{Point, WorkArea};
 
 pub fn show(app: &AppHandle, label: &str) {
     if let Some(window) = app.get_webview_window(label) {
@@ -40,6 +38,9 @@ pub fn show(app: &AppHandle, label: &str) {
 
 pub fn hide(app: &AppHandle, label: &str) {
     if let Some(window) = app.get_webview_window(label) {
+        if label == PANEL {
+            let _ = window.emit_to(PANEL, "dobot://panel-dismissed", ());
+        }
         let _ = window.hide();
     }
 }
@@ -49,92 +50,98 @@ pub fn open_chat(app: &AppHandle) {
     show(app, CHAT);
 }
 
-/// Anchor a small window to the bottom-right of the virtual desktop, used when the dot is off.
-fn anchor_bottom_right(app: &AppHandle, label: &str) {
-    let Some(window) = app.get_webview_window(label) else { return };
-    let Ok(size) = window.outer_size() else { return };
-    let bounds = capture::virtual_bounds().unwrap_or((0, 0, 1920, 1080));
-    let x = bounds.0 + bounds.2 as i32 - size.width as i32 - 24;
-    let y = bounds.1 + bounds.3 as i32 - size.height as i32 - 64;
-    if label == PANEL {
-        app.state::<crate::Pair>().remember(false, (x, y));
+fn work_area(monitor: tauri::Monitor) -> WorkArea {
+    let rect = monitor.work_area();
+    WorkArea {
+        origin: (rect.position.x, rect.position.y),
+        size: (rect.size.width as i32, rect.size.height as i32),
+        scale: monitor.scale_factor(),
     }
-    let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
 }
 
-/// Show the compact panel with the dot pinned to its **top-right corner**: the circle starts 14px
-/// inside the dot's 72px window, so the panel's right edge lands on dot_x + 14 (the icon tangent
-/// to the corner, never over the header's buttons) and +14 down lines the 44px circle up with the
-/// 44px header. From here the pair is kept together by `Pair` (lib.rs): whichever of the two the
-/// user drags, the other keeps this exact relationship, so they can never drift apart.
-/// Is this dot position entirely outside the virtual desktop? The dot is 72px square, so anything
-/// past these edges is invisible and ungrabbable — the state that reads as "the icon disappeared".
-fn off_desktop(position: tauri::PhysicalPosition<i32>) -> bool {
-    let bounds = capture::virtual_bounds().unwrap_or((0, 0, 1920, 1080));
-    position.x + 72 <= bounds.0
-        || position.y + 72 <= bounds.1
-        || position.x >= bounds.0 + bounds.2 as i32
-        || position.y >= bounds.1 + bounds.3 as i32
+fn destination(app: &AppHandle, position: Option<Point>) -> Option<WorkArea> {
+    if let Some(pos) = position {
+        let monitors = app.available_monitors().unwrap_or_default();
+        if let Some(area) = geometry::nearest(monitors.into_iter().map(work_area), pos) {
+            return Some(area);
+        }
+    }
+    app.primary_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| app.available_monitors().ok()?.into_iter().next())
+        .map(work_area)
+}
+
+/// The panel's drag handler also needs to keep the dot out of gaps between displays.
+pub fn clamp_dot_position(app: &AppHandle, position: Point) -> Point {
+    destination(app, Some(position))
+        .map(|area| area.dot(Some(position)))
+        .unwrap_or(position)
+}
+
+fn place_dot(app: &AppHandle, dot: &tauri::WebviewWindow, pos: Point) {
+    app.state::<crate::Pair>().remember(true, pos);
+    let _ = dot.set_position(PhysicalPosition::new(pos.0, pos.1));
+}
+
+/// Use the live dot's monitor (not the hidden popup's stale monitor). Repair an off-screen dot
+/// before anchoring, including when a monitor was unplugged while the app was running.
+fn dot_anchor(app: &AppHandle) -> Option<(WorkArea, Point)> {
+    let dot = app.get_webview_window(DOT)?;
+    let pos = dot.outer_position().ok()?;
+    let position = (pos.x, pos.y);
+    let area = dot
+        .current_monitor()
+        .ok()
+        .flatten()
+        .map(work_area)
+        .or_else(|| destination(app, Some(position)))?;
+    let target = area.dot(Some(position));
+    if target != position {
+        place_dot(app, &dot, target);
+    }
+    Some((area, target))
 }
 
 pub fn open_panel(app: &AppHandle) {
-    // The menu and the dialog are never up at the same time — the menu is the hub, the dialog
-    // what you pick from it (or the double click's shortcut to it).
     hide(app, MENU);
-    if let Some(panel) = app.get_webview_window(PANEL) {
-        let dot_enabled = state::is_dot_enabled(app);
-        if let Some(dot) = app.get_webview_window(DOT) {
-            // Self-heal: if the icon is somewhere it cannot be seen — a parked-window move from an
-            // earlier build, a monitor that has since been unplugged, a drag past the edge — raise
-            // it back onto the desktop instead of anchoring a new window to an invisible dot.
-            if dot.is_visible().unwrap_or(false) && dot.outer_position().map(|p| off_desktop(p)).unwrap_or(false) {
-                restore_dot_position(app);
-            }
-        }
-        if let Some(dot) = app.get_webview_window(DOT) {
-            if let (Ok(dot_pos), Ok(size)) = (dot.outer_position(), panel.outer_size()) {
-                let bounds = capture::virtual_bounds().unwrap_or((0, 0, 1920, 1080));
-                let mut x = dot_pos.x + 14 - size.width as i32;
-                let mut y = dot_pos.y + 14;
-                let max_x = bounds.0 + bounds.2 as i32 - size.width as i32 - 8;
-                let max_y = bounds.1 + bounds.3 as i32 - size.height as i32 - 8;
-                x = x.clamp(bounds.0 + 8, max_x.max(bounds.0 + 8));
-                y = y.clamp(bounds.1 + 8, max_y.max(bounds.1 + 8));
-                app.state::<crate::Pair>()
-                    .remember(false, (x, y));
-                let _ = panel.set_position(tauri::PhysicalPosition::new(x, y));
-            }
-        }
-        // With no dot on screen, a panel floating at the old dot position would be disorienting.
-        if !dot_enabled {
-            anchor_bottom_right(app, PANEL);
-        }
-        show(app, PANEL);
-        // Fix the pair's relationship at the positions they actually landed on (the clamp above
-        // may have moved the panel) — later drags preserve *this*, never accumulated deltas.
-        crate::anchor_pair(app);
+    let Some(panel) = app.get_webview_window(PANEL) else { return };
+    let anchor = if state::is_dot_enabled(app) {
+        dot_anchor(app).map(|(area, pos)| (area, Some(pos)))
+    } else {
+        None
     }
+    .or_else(|| destination(app, None).map(|area| (area, None)));
+    if let (Some((area, dot)), Ok(size), Ok(scale)) =
+        (anchor, panel.outer_size(), panel.scale_factor())
+    {
+        // A resizable panel can be moving from a different DPI. Preserve its logical size.
+        let size = size.to_logical::<f64>(scale);
+        let pos = area.panel(dot, (area.px(size.width), area.px(size.height)));
+        app.state::<crate::Pair>().remember(false, pos);
+        let _ = panel.set_position(PhysicalPosition::new(pos.0, pos.1));
+    }
+    show(app, PANEL);
+    // Preserve the offset that actually landed, including any edge correction.
+    crate::anchor_pair(app);
 }
 
-/// The dot's radial menu: a transparent window centred on the icon, so the dot itself is the hub
-/// the three options spring out of. Opening it retires whatever quick surface is showing — the menu
-/// replaces it, and picking Chat (or the dialog's own double click) brings that surface back.
+/// Centre on the dot wherever the entire menu fits, otherwise slide just enough to keep it usable.
 pub fn open_menu(app: &AppHandle) {
     let Some(menu) = app.get_webview_window(MENU) else { return };
     if menu.is_visible().unwrap_or(false) {
         return;
     }
-    if let Some(dot) = app.get_webview_window(DOT) {
-        if let Ok(pos) = dot.outer_position() {
-            let _ = menu.set_position(tauri::PhysicalPosition::new(
-                pos.x + DOT_HALF - MENU_HALF,
-                pos.y + DOT_HALF - MENU_HALF,
-            ));
-        }
-    }
     hide(app, PANEL);
-    let _ = menu.show();
-    let _ = menu.set_focus();
+    if let Some((area, dot)) = dot_anchor(app) {
+        let (x, y) = area.menu(dot);
+        let _ = menu.set_position(PhysicalPosition::new(x, y));
+    }
+    if menu.show().is_ok() {
+        let _ = menu.emit_to(MENU, "dobot://menu-opened", ());
+        let _ = menu.set_focus();
+    }
 }
 
 pub fn close_menu(app: &AppHandle) {
@@ -149,7 +156,7 @@ pub fn toggle_panel(app: &AppHandle) {
     hide(app, MENU);
     if let Some(panel) = app.get_webview_window(PANEL) {
         if panel.is_visible().unwrap_or(false) {
-            let _ = panel.hide();
+            hide(app, PANEL);
             return;
         }
     }
@@ -159,7 +166,7 @@ pub fn toggle_panel(app: &AppHandle) {
 pub fn open_dashboard(app: &AppHandle, route: Option<String>) {
     if let Some(window) = app.get_webview_window(DASHBOARD) {
         if let Some(route) = route {
-            let _ = window.emit("dobot://route", route);
+            let _ = window.emit_to(DASHBOARD, "dobot://route", route);
         }
         show(app, DASHBOARD);
     }
@@ -217,21 +224,11 @@ pub fn apply_startup_state(app: &AppHandle) {
 
 /// Place the dot where the user last left it, clamped to a monitor that still exists.
 pub fn restore_dot_position(app: &AppHandle) {
-    let saved = state::load(app).dot_position;
-    let bounds = capture::virtual_bounds().unwrap_or((0, 0, 1920, 1080));
     let Some(dot) = app.get_webview_window(DOT) else { return };
-    let (x, y) = match saved {
-        Some(position) => (
-            position.x.clamp(bounds.0, bounds.0 + bounds.2 as i32 - 72),
-            position.y.clamp(bounds.1, bounds.1 + bounds.3 as i32 - 72),
-        ),
-        None => (
-            bounds.0 + bounds.2 as i32 - 132,
-            bounds.1 + bounds.3 as i32 - 168,
-        ),
-    };
-    app.state::<crate::Pair>().remember(true, (x, y));
-    let _ = dot.set_position(tauri::PhysicalPosition::new(x, y));
+    let saved = state::load(app).dot_position.map(|pos| (pos.x, pos.y));
+    if let Some(area) = destination(app, saved) {
+        place_dot(app, &dot, area.dot(saved));
+    }
 }
 
 /// Lift our own floating windows out of a screen shot for a moment. The dot and the panel sit on

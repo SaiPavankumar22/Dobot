@@ -61,6 +61,17 @@ function windowLabel(): string {
   }
 }
 
+// Rust targets a specific window label, not the global event channel.
+async function listenHere<T>(name: string, callback: (value: T) => void): Promise<UnlistenFn | null> {
+  if (!isNative) return null;
+  try {
+    return await getCurrentWindow().listen<T>(name, (event) => callback(event.payload));
+  } catch (error) {
+    console.warn(`Could not listen for ${name}`, error);
+    return null;
+  }
+}
+
 export const native = {
   isNative,
   label: windowLabel,
@@ -140,18 +151,14 @@ export const native = {
     }
   },
 
-  /**
-   * The shell says the dot really moved (a user drag). On Windows a press enters the OS drag loop
-   * and swallows its own mouse-up, so this is how the dot window tells a click from a drag.
-   */
-  async onDotMoved(callback: (position: [number, number]) => void): Promise<UnlistenFn | null> {
-    if (!isNative) return null;
-    try {
-      return await listen<[number, number]>("dobot://dot-moved", (event) => callback(event.payload));
-    } catch (error) {
-      console.warn("could not subscribe to dot move events", error);
-      return null;
-    }
+  onMenuOpened(callback: () => void) {
+    return listenHere("dobot://menu-opened", callback);
+  },
+  onPanelDismissed(callback: () => void) {
+    return listenHere("dobot://panel-dismissed", callback);
+  },
+  onRoute(callback: (section: string) => void) {
+    return listenHere<string>("dobot://route", callback);
   },
 
   /** Does any Dobot window have the user's attention right now? */

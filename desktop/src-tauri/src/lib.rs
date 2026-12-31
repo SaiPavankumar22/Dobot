@@ -122,17 +122,6 @@ fn is_parked(position: &tauri::PhysicalPosition<i32>) -> bool {
     position.x <= -10_000 || position.y <= -10_000
 }
 
-/// Keep a computed position inside the virtual desktop (the dot is 72px square).
-fn clamp_to_desktop(position: (i32, i32)) -> (i32, i32) {
-    let bounds = capture::virtual_bounds().unwrap_or((0, 0, 1920, 1080));
-    let max_x = bounds.0 + bounds.2 as i32 - 72;
-    let max_y = bounds.1 + bounds.3 as i32 - 72;
-    (
-        position.0.clamp(bounds.0, max_x.max(bounds.0)),
-        position.1.clamp(bounds.1, max_y.max(bounds.1)),
-    )
-}
-
 /// Lift our own floating windows out of a screen shot for the duration of one capture — and put
 /// them back **whatever happens**. `Drop` is the point: the restore used to be a plain call after
 /// the capture, so a panic inside the capture thread skipped it and the dot stayed hidden for the
@@ -270,6 +259,7 @@ fn finish_selection(app: AppHandle, payload: SelectionPayload) {
 #[tauri::command]
 fn cancel_selection(app: AppHandle) {
     windows::close_overlay(&app);
+    let _ = app.emit("dobot://selection-cancelled", ());
 }
 
 /// Take a picture of the window the user is in — the Look chord's job, and the composer button's.
@@ -306,7 +296,7 @@ fn close_menu(app: AppHandle) {
 #[tauri::command]
 fn start_voice_call(app: AppHandle) {
     if let Some(panel) = app.get_webview_window(windows::PANEL) {
-        let _ = panel.set_size(tauri::PhysicalSize::new(340, 390));
+        let _ = panel.set_size(tauri::LogicalSize::new(360, 410));
     }
     windows::open_panel(&app);
     let _ = app.emit("dobot://start-call", ());
@@ -315,8 +305,8 @@ fn start_voice_call(app: AppHandle) {
 #[tauri::command]
 fn set_voice_surface(app: AppHandle, active: bool) {
     if let Some(panel) = app.get_webview_window(windows::PANEL) {
-        let size = if active { (340, 390) } else { (430, 620) };
-        let _ = panel.set_size(tauri::PhysicalSize::new(size.0, size.1));
+        let size = if active { (360, 410) } else { (430, 620) };
+        let _ = panel.set_size(tauri::LogicalSize::new(size.0, size.1));
         if active {
             windows::open_panel(&app);
         }
@@ -490,14 +480,28 @@ pub fn run() {
                 Err(error) => eprintln!("dobot: {error}"),
             }
 
-            // Remember where the user drags the dot, keep the open dialog pinned to its corner —
-            // and tell the dot window when it has *really* been dragged: on Windows a press enters
-            // the OS drag loop (so the dot can be moved from anywhere) and swallows its own
-            // mouse-up, which makes this event the only trustworthy drag signal it has. It uses it
-            // to tell a click from a drag, and to retire a menu the icon is being carried away from.
+            // Alt+F4 should dismiss this opening, not permanently destroy the menu webview.
+            if let Some(menu) = app.get_webview_window(windows::MENU) {
+                let menu_handle = handle.clone();
+                menu.on_window_event(move |event| {
+                    if let WindowEvent::CloseRequested { api, .. } = event {
+                        api.prevent_close();
+                        windows::close_menu(&menu_handle);
+                    }
+                });
+            }
+
+            // The webview starts native dragging only after the pointer crosses its threshold.
+            // Remember the position and carry the open panel with the dot.
             if let Some(dot) = app.get_webview_window(windows::DOT) {
                 let dot_handle = handle.clone();
                 dot.on_window_event(move |event| {
+                    if let WindowEvent::CloseRequested { api, .. } = event {
+                        api.prevent_close();
+                        windows::set_dot_enabled(&dot_handle, false);
+                        windows::open_chat(&dot_handle);
+                        return;
+                    }
                     if let WindowEvent::Moved(position) = event {
                         // A minimised window's "move" to the parked coordinates is not a drag: the
                         // icon must neither follow it nor persist it as where the user left it.
@@ -520,7 +524,6 @@ pub fn run() {
                         if pair.is_echo(true, pos) {
                             return;
                         }
-                        let _ = dot_handle.emit("dobot://dot-moved", pos);
                         if let (Some(offset), Some(panel)) =
                             (pair.offset(), dot_handle.get_webview_window(windows::PANEL))
                         {
@@ -561,7 +564,9 @@ pub fn run() {
                             if dot.is_visible().unwrap_or(false) {
                                 // Clamped, so dragging the dialog past an edge can never strand the
                                 // icon somewhere it cannot be seen or grabbed again.
-                                let target = clamp_to_desktop((pos.0 - offset.0, pos.1 - offset.1));
+                                let target = windows::clamp_dot_position(
+                                    &panel_handle, (pos.0 - offset.0, pos.1 - offset.1),
+                                );
                                 pair.remember(true, target);
                                 let _ =
                                     dot.set_position(tauri::PhysicalPosition::new(target.0, target.1));
@@ -621,17 +626,5 @@ mod dot_geometry_tests {
         // A monitor to the left of the primary is genuinely negative — never mistaken for parked.
         assert!(!is_parked(&tauri::PhysicalPosition::new(-1920, 0)));
         assert!(!is_parked(&tauri::PhysicalPosition::new(100, 200)));
-    }
-
-    #[test]
-    fn clamping_puts_a_lost_icon_back_on_the_desktop() {
-        let bounds = capture::virtual_bounds().expect("a display is attached");
-        for lost in [(-32000, -32000), (-100_000, 500), (100_000, 100_000)] {
-            let (x, y) = clamp_to_desktop(lost);
-            assert!(x >= bounds.0, "x {x} left of desktop");
-            assert!(y >= bounds.1, "y {y} above desktop");
-            assert!(x <= bounds.0 + bounds.2 as i32 - 72, "x {x} past the right edge");
-            assert!(y <= bounds.1 + bounds.3 as i32 - 72, "y {y} past the bottom");
-        }
     }
 }
