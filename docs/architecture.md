@@ -41,7 +41,7 @@ region select         ──────►   POST /screen/analyze  ──► Co
 
 The desktop side is one React bundle rendering six Tauri windows — `chat` (the default surface),
 `dot` (the opt-in always-on companion), `panel` (its quick-ask dialog), `menu` (the radial fan-out
-from a single click: Chat / Snip / Voice), `dashboard`, and a temporary `overlay` for region
+from a single click: Chat / Snip / Voice / Tasks / Review / Settings), `dashboard`, and a temporary `overlay` for region
 selection. See [`development.md`](development.md) for how the windows and the always-on toggle are
 wired.
 

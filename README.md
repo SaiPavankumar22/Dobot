@@ -67,7 +67,7 @@ then go and do it yourself. Dobot closes that loop.
 ### Two ways to use it
 
 - **A normal chat window** (default) — conversations on the left, the chat on the right, and a **Workspace** picker in the sidebar for tasks, skills, memory, security and the rest.
-- **The always-on dot** — turn on **Always on** and a small floating dot sits above every app. Its colour shows whether Dobot is thinking, working or waiting for you. A single click fans out a radial menu — **Chat**, **Snip** or **Voice** — a double click opens the quick-ask dialog straight away, and dragging the icon carries the open dialog with it, docked to its corner.
+- **Floating dot** — enable it in the chat header. Click for Chat, Snip, Voice, Tasks, Review or Settings. Double-click for quick chat, drag to move, or right-click to see pending approvals (Tasks if none). In the browser the companion floats inside the current tab only.
 
 ---
 

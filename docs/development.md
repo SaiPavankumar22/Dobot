@@ -75,7 +75,7 @@ One bundle renders six Tauri windows, chosen by window label (or, in the browser
 | `chat` | visible | The ordinary chatbot surface — sidebar, thread, composer. What a fresh install opens. |
 | `dot` | **hidden** | The always-on floating dot. Shown only when the user turns **Always on** on. |
 | `panel` | hidden | Compact quick-ask surface, anchored to the dot. |
-| `menu` | hidden | The radial fan-out from a single click on the dot — Chat / Snip / Voice. |
+| `menu` | hidden | The radial fan-out from a single click on the dot — Chat / Snip / Voice / Tasks / Review / Settings. |
 | `dashboard` | hidden | Tasks, automations, approvals, memory, skills, activity, security, settings. |
 | `overlay` | created on demand | Temporary transparent region-selection layer. |
 
@@ -127,3 +127,19 @@ Building a distributable installer is covered in [`install.md`](install.md).
 - One interface per external dependency, with a working local fallback.
 - Deterministic policy code stays pure and unit-testable; the model never decides safety on its own.
 - Secrets live in `.env` only. Log lines redact known secret values.
+
+### Floating dot checks
+
+From `desktop/`, run `npm run build`. Using the backend Python environment with its `browser`
+extra, run `python -m playwright install chromium` if necessary, then
+`python scripts/test-floating-dot.py`. Set `CHROMIUM_PATH` to use an existing Chromium binary.
+This serves `dist` on a temporary loopback port, stubs the API and socket, and uses a synthetic
+audio track. It never needs a signed-in browser, real microphone, display sharing or API keys.
+The monitor geometry tests can run independently: `rustc --edition=2021 --test src-tauri/src/geometry.rs -o geometry-tests`, then run the resulting test binary.
+
+In Tauri on Windows, additionally check:
+
+- Drag between two displays with different scaling. Reopen near each corner and after unplugging a monitor. The wheel and panel header should remain accessible above the taskbar.
+- Hold the dot stationary for a second, then drag. No action should fire. Double-click toggles the panel without a menu flash. Right-click goes to Review with pending requests, otherwise Tasks.
+- Open the wheel twice, each time waiting 15 seconds without moving. Each opening should expire independently. Interaction resets the timeout. Try arrows, Enter, Escape, and outside clicks.
+- Cancel Snip with Escape. The next selection should work immediately. In Voice, mute/unmute, hide the panel, and dismiss during microphone permission. Check the Windows microphone indicator as well as the dot. No capture should survive dismissal.

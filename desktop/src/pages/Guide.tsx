@@ -32,7 +32,7 @@ const QUICK_START: { title: string; body: string }[] = [
   },
   {
     title: "4 · Keep it always there (optional)",
-    body: "Turn on ‘Always on’ in the header for the floating dot: click it once for its chat / snip / voice menu, double-click it anywhere to ask something without finding this window.",
+    body: "Enable Floating dot in the header. Click for shortcuts or double-click to open quick chat.",
   },
 ];
 
@@ -91,9 +91,9 @@ const TOPICS: Topic[] = [
   {
     id: "alwayson",
     title: "The floating dot and the quick panel",
-    where: "The 'Always on' switch in the chat header.",
-    what: "Turns Dobot into something always available: a small dot that floats above every window. Single-click it for the radial menu (chat, snip a piece of the screen, voice), double-click it for a compact ask panel, drag it anywhere, right-click for the tray menu. Turn the switch off and Dobot is an ordinary chat window again.",
-    tip: "The dot's colour and motion show what it is doing — listening, thinking, executing, or waiting for your approval — and hovering it says what it is working on right now.",
+    where: "The Floating dot switch in the chat header.",
+    what: "Click for Chat, Snip, Voice, Tasks, Review or Settings. Double-click to toggle quick chat. Drag to reposition. Right-click for pending approvals, or Tasks if there are none. The desktop app floats above other windows; browser mode stays in this tab.",
+    tip: "Use arrow keys and Enter on the wheel, or C, S, V, T, A and G respectively. Escape closes the wheel. The amber badge counts pending approvals. A green waveform means the microphone is active.",
   },
   {
     id: "hotkeys",

@@ -441,7 +441,7 @@ says what it is doing (including "The first run on a machine downloads the local
 
 ### Optional: voice calls (the dot menu's **Voice**)
 
-A single click on the always-on dot fans out **Chat / Snip / Voice**; **Voice** starts a live call.
+A single click on the always-on dot fans out **Chat / Snip / Voice / Tasks / Review / Settings**; **Voice** starts a live call.
 Every stage streams through your own backend:
 
     mic → Silero VAD (turn detection) → local Whisper → your reasoning models → Sarvam TTS → speakers
