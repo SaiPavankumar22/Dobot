@@ -12,7 +12,7 @@ It sees what you point at, plans the steps, asks before anything risky, does the
 ![Platform](https://img.shields.io/badge/platform-Windows-0078D6)
 ![Python](https://img.shields.io/badge/python-3.11%2B-3776AB)
 ![Tauri](https://img.shields.io/badge/desktop-Tauri%202-24C8DB)
-![Tests](https://img.shields.io/badge/tests-487%20passing-brightgreen)
+[![CI](https://github.com/SaiPavankumar22/Dobot/actions/workflows/ci.yml/badge.svg)](https://github.com/SaiPavankumar22/Dobot/actions/workflows/ci.yml)
 
 ![Dobot chat window](docs/screenshots/chat.png)
 
@@ -34,7 +34,7 @@ then go and do it yourself. Dobot closes that loop.
 | **It does the work** | Moves files, runs commands, opens apps, drives a real browser, runs saved skills. |
 | **Safety is code, not a prompt** | The AI only *suggests* actions. A fixed set of rules decides what may run, what needs your OK, and what is never allowed. |
 | **It proves it** | Every step records how it was checked. If something could not be confirmed, Dobot says so instead of claiming success. |
-| **Private by default** | The screen is captured only when you ask, speech is transcribed on your machine, and API keys never leave the backend. |
+| **Private by default** | Select provider permissions under Settings. Browser, download and external tool access are separate from these permissions. |
 | **Works without keys** | With no API keys at all it still runs in a limited offline mode and tells you exactly what is missing. |
 
 ---
@@ -160,6 +160,15 @@ Set `NEMOTRON_ALWAYS_THINK=1` to keep it on everywhere.
 
 ---
 
+## Personal workspace preview
+
+- Pick a starter in chat to edit the prompt before sending. Attach text PDFs, DOCX or XLSX (4 MiB each). Scanned PDFs need OCR; the reader does not run macros or calculate formulas.
+- Select **Tasks** to inspect approvals, verification checks and results. **Undo** moves a newly created, unchanged file into a nearby recovery folder. It does not roll back overwrites, edits or third-party actions.
+- **Memory** supports explicit preferences for the current chat. **Automations** turns a completed task into reviewed instructions with a schedule preview, not a replay of approvals.
+- For comparison work try “Rank the quotes in this CSV by price and export a CSV.” The model proposes a calculation; local code computes and verifies the table. Check source interpretation, especially extracted web prices. Messages are saved as local drafts, not sent.
+
+The [Windows validation protocol](docs/windows-baseline.md) distinguishes automated source tests from installed desktop checks. This preview is not a Windows release certification.
+
 ## Quickstart
 
 **You need:** Python 3.11+ with [uv](https://docs.astral.sh/uv/), Node 20+, and Rust 1.77+ (with WebView2 on Windows).
@@ -170,7 +179,7 @@ Set `NEMOTRON_ALWAYS_THINK=1` to keep it on everywhere.
 cp .env.example .env
 ```
 
-Set `NEBIUS_API_KEY` (required for real answers) and `TAVILY_API_KEY` (for web research).
+Set `NEBIUS_API_KEY` for cloud reasoning and `TAVILY_API_KEY` for web research. **Keys alone no longer enable remote processing.** In Workspace → Settings → Provider privacy, allow the categories you want, including Reasoning for cloud chat. Existing installations also need to opt in.
 Optional: `SARVAM_API_KEY` (from sarvam.ai) gives the voice call its spoken replies — without it the
 call still listens and answers in text.
 You can also paste them later in the app under **Settings → Your API keys**.
